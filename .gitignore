@@ -1,7 +1,14 @@
 .idea/
-.btw/
+.btw/*
+!.btw/btw.toml
 .venv/
 __pycache__/
 *.py[cod]
 *$py.class
+build/
+release/
+dist/
+*.spec
+*.deb
+
 

@@ -1,0 +1,20 @@
+[projekt]
+name = "name"
+lang = ["c", "asm"]
+version = "0.0.1v"
+
+[runtime]
+run = "c"
+file = "main.py"
+execute = "a.out"
+flags = []
+
+
+[build]
+workDir = "src/"
+files = ["main.c", "lib.asm"]
+include = "include/"
+out = "a.out"
+crossCompile = true
+arch = ["x86__64"]
+os = ["windows", "linux"]

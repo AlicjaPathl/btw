@@ -1,0 +1,134 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc nasm gcc-mingw-w64-x86-64
+          python -m pip install --upgrade pip pyinstaller cryptography
+
+      - name: Run unit tests
+        run: |
+          python3 -m unittest discover -s tests -v
+
+      - name: Build standalone btw (Linux ELF)
+        run: |
+          pyinstaller --onefile --name btw btw.py
+
+      - name: Build Debian package (.deb)
+        run: |
+          RAW_VER="${GITHUB_REF_NAME:-0.0.1v}"
+          DEB_VER="$(echo "$RAW_VER" | sed -E 's/^v//; s/v$//')"
+          if ! echo "$DEB_VER" | grep -qE '^[0-9]'; then
+            DEB_VER="0.0.1"
+          fi
+          mkdir -p deb_pkg/DEBIAN deb_pkg/usr/bin
+          chmod 755 deb_pkg deb_pkg/DEBIAN deb_pkg/usr deb_pkg/usr/bin
+          install -m 755 dist/btw deb_pkg/usr/bin/btw
+          cat > deb_pkg/DEBIAN/control <<EOF
+          Package: btw
+          Version: ${DEB_VER}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6
+          Recommends: gcc, nasm, gcc-mingw-w64-x86-64
+          Maintainer: AlicjaPathl <noreply@github.com>
+          Description: BTW Build System CLI
+           Modular CLI tool for initializing, building (C/ASM/Python),
+           cross-compiling, running, and encrypting projects.
+          EOF
+          chmod 644 deb_pkg/DEBIAN/control
+          mkdir -p dist_deb
+          dpkg-deb --build deb_pkg "dist_deb/btw_${DEB_VER}_amd64.deb"
+          dpkg-deb --info "dist_deb/btw_${DEB_VER}_amd64.deb"
+
+      - name: Cross-compile project (ELF + Windows EXE) with btw
+        run: |
+          ./dist/btw release
+          ./release/a.out
+          file release/a.out release/a.exe
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            dist/btw
+            dist_deb/*.deb
+            release/a.out
+            release/a.exe
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip pyinstaller cryptography
+
+      - name: Build standalone btw.exe (Windows)
+        run: |
+          pyinstaller --onefile --name btw btw.py
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/btw.exe
+
+  release:
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-artifacts
+          path: artifacts
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/btw
+            artifacts/btw.exe
+            artifacts/btw_*.deb
+            artifacts/a.out
+            artifacts/a.exe
