@@ -22,6 +22,10 @@ out = "a.out"
 crossCompile = true
 arch = ["x86_64"]
 os = ["windows", "linux"]
+
+[jobs]
+parallel = true
+count = 0
 """
     Path(sConfigFile).write_text(sToml, encoding="utf-8")
     oLog.fDebug("btw.toml created")

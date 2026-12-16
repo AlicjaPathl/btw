@@ -4,6 +4,7 @@ import os
 import platform
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from btwSrc.toml_parse import sNormalizeArch, sNormalizeOs
 
@@ -167,6 +168,16 @@ def _tResolveTargets(oToml, bHostOnly):
     return [(sTargetOs, sTargetArch) for sTargetOs in tOs for sTargetArch in tArch]
 
 
+def _iRunCompileTask(aCmd, sMode, sTargetPrefix, oLog, bCaptureOutput):
+    oLog.fDebug("compiling (%s, %s): %s", sMode, sTargetPrefix, " ".join(aCmd))
+    if bCaptureOutput:
+        oRes = subprocess.run(aCmd, capture_output=True, text=True)
+        oLog.fPrintOutput(oRes.stdout, oRes.stderr)
+        return oRes.returncode
+    oRes = subprocess.run(aCmd)
+    return oRes.returncode
+
+
 def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
     """Compile .c and .asm sources incrementally into .btw/oFiles and link to build/ or release/."""
     if not oToml.bLoad():
@@ -219,6 +230,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
         aPrefixOldKeys = [
             sKey for sKey in dAllHashes if sKey.startswith(sTargetPrefix + ":")
         ]
+        aCompileTasks = []
 
         for sRelFile in tUniqueFiles:
             oSrcPath = oWorkDir / sRelFile
@@ -273,21 +285,65 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
                 oLog.fDebug("unsupported source extension: %s", oSrcPath)
                 return 1
 
-            oLog.fDebug("compiling (%s, %s): %s", sMode, sTargetPrefix, " ".join(aCmd))
-            oResult = subprocess.run(aCmd)
-            if oResult.returncode != 0:
-                dAllHashes.pop(sSrcKey, None)
-                dAllHashes.update(dTargetNewHashes)
-                _vSaveHashes(oHashesFile, dAllHashes)
-                return oResult.returncode
+            aCompileTasks.append((sSrcKey, sSrcHash, aCmd))
 
-            bAnyRecompiled = True
-            dTargetNewHashes[sSrcKey] = {
-                "hash": sSrcHash,
-                "mode": sMode,
-                "include_hash": sIncludeHash,
-                "flags_hash": sFlagsHash,
-            }
+        if aCompileTasks:
+            iWorkers = min(oToml.iJobsCount, len(aCompileTasks))
+            if iWorkers > 1:
+                oLog.fDebug(
+                    "compiling %d file(s) in parallel (jobs=%d) [%s]",
+                    len(aCompileTasks),
+                    iWorkers,
+                    sTargetPrefix,
+                )
+                iFirstFailure = 0
+                with ThreadPoolExecutor(max_workers=iWorkers) as oPool:
+                    dFutures = {
+                        oPool.submit(
+                            _iRunCompileTask,
+                            aCmd,
+                            sMode,
+                            sTargetPrefix,
+                            oLog,
+                            True,
+                        ): (sSrcKey, sSrcHash)
+                        for sSrcKey, sSrcHash, aCmd in aCompileTasks
+                    }
+                    for oFuture in as_completed(dFutures):
+                        sSrcKey, sSrcHash = dFutures[oFuture]
+                        iRet = oFuture.result()
+                        if iRet != 0:
+                            dAllHashes.pop(sSrcKey, None)
+                            if iFirstFailure == 0:
+                                iFirstFailure = iRet
+                        else:
+                            bAnyRecompiled = True
+                            dTargetNewHashes[sSrcKey] = {
+                                "hash": sSrcHash,
+                                "mode": sMode,
+                                "include_hash": sIncludeHash,
+                                "flags_hash": sFlagsHash,
+                            }
+
+                if iFirstFailure != 0:
+                    dAllHashes.update(dTargetNewHashes)
+                    _vSaveHashes(oHashesFile, dAllHashes)
+                    return iFirstFailure
+            else:
+                for sSrcKey, sSrcHash, aCmd in aCompileTasks:
+                    iRet = _iRunCompileTask(aCmd, sMode, sTargetPrefix, oLog, False)
+                    if iRet != 0:
+                        dAllHashes.pop(sSrcKey, None)
+                        dAllHashes.update(dTargetNewHashes)
+                        _vSaveHashes(oHashesFile, dAllHashes)
+                        return iRet
+                    bAnyRecompiled = True
+                    dTargetNewHashes[sSrcKey] = {
+                        "hash": sSrcHash,
+                        "mode": sMode,
+                        "include_hash": sIncludeHash,
+                        "flags_hash": sFlagsHash,
+                    }
 
         _vCleanupStaleObjects(oTargetObjDir, setActiveObjPaths)
 

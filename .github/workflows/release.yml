@@ -36,6 +36,7 @@ jobs:
       - name: Build standalone btw (Linux ELF)
         run: |
           pyinstaller --onefile --name btw btw.py
+          ./dist/btw --help
 
       - name: Build Debian package (.deb)
         run: |
@@ -71,15 +72,16 @@ jobs:
           ./release/a.out
           file release/a.out release/a.exe
 
+      - name: Stage Linux artifacts
+        run: |
+          mkdir -p out_linux
+          cp dist/btw dist_deb/*.deb release/a.out release/a.exe out_linux/
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux-artifacts
-          path: |
-            dist/btw
-            dist_deb/*.deb
-            release/a.out
-            release/a.exe
+          path: out_linux/
 
   build-windows:
     runs-on: windows-latest
@@ -99,6 +101,7 @@ jobs:
       - name: Build standalone btw.exe (Windows)
         run: |
           pyinstaller --onefile --name btw btw.py
+          ./dist/btw.exe --help
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4

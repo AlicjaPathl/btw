@@ -1,3 +1,4 @@
+import os
 import tomllib
 
 
@@ -63,6 +64,10 @@ class BtwToml:
         self.bHasCrypt = False
         self.tCryptFiles = []
         self.bCryptBtwFolder = False
+
+        self.bHasJobs = False
+        self.bJobsParallel = False
+        self.iJobsCount = 1
 
     def bLoadFromDict(self, dConfig):
         """Populate configuration fields from an already-parsed TOML dict."""
@@ -143,6 +148,33 @@ class BtwToml:
             ):
                 return False
 
+            bHasJobs = "jobs" in self.dConfig
+            dJobs = self.dConfig.get("jobs", {})
+            if not isinstance(dJobs, dict):
+                return False
+
+            bJobsParallel = dJobs.get("parallel", bHasJobs)
+            if not isinstance(bJobsParallel, bool):
+                return False
+
+            vRawCount = None
+            for sKey in ("count", "jobs", "workers", "threads"):
+                if sKey in dJobs:
+                    vRawCount = dJobs[sKey]
+                    break
+
+            if vRawCount is None:
+                iJobsCount = (os.cpu_count() or 1) if bHasJobs else 1
+            elif isinstance(vRawCount, bool) or not isinstance(vRawCount, int) or vRawCount < 0:
+                return False
+            elif vRawCount == 0:
+                iJobsCount = os.cpu_count() or 1
+            else:
+                iJobsCount = vRawCount
+
+            if not bJobsParallel:
+                iJobsCount = 1
+
             self.sName = dProject["name"]
             self.tLang = tLang
             self.sVersion = dProject["version"]
@@ -170,6 +202,10 @@ class BtwToml:
             self.bHasCrypt = bHasCrypt
             self.tCryptFiles = tCryptFiles
             self.bCryptBtwFolder = bCryptBtwFolder
+
+            self.bHasJobs = bHasJobs
+            self.bJobsParallel = bJobsParallel
+            self.iJobsCount = max(1, iJobsCount)
 
             return True
 

@@ -18,3 +18,7 @@ out = "a.out"
 crossCompile = true
 arch = ["x86__64"]
 os = ["windows", "linux"]
+
+[jobs]
+parallel = true
+count = 0
