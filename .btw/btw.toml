@@ -2,6 +2,7 @@
 name = "name"
 lang = ["c", "asm"]
 version = "0.0.1v"
+debug = true
 
 [runtime]
 run = "c"

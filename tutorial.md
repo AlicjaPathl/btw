@@ -94,6 +94,7 @@ Przykładowy plik `.btw/btw.toml`:
 name = "moj-program"
 lang = ["c", "asm"]
 version = "0.0.1v"
+debug = true
 
 [runtime]
 run = "c"

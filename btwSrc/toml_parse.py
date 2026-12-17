@@ -41,6 +41,7 @@ class BtwToml:
         self.sName = ""
         self.tLang = []
         self.sVersion = ""
+        self.bDebug = True
 
         self.bUseC = False
         self.bUseAsm = False
@@ -76,6 +77,19 @@ class BtwToml:
             dProject = self.dConfig["projekt"]
             tLang = dProject["lang"]
             if not isinstance(tLang, list) or not all(isinstance(sItem, str) for sItem in tLang):
+                return False
+
+            if "debug" in dProject:
+                bDebug = dProject["debug"]
+            elif "debug" in self.dConfig:
+                dDebug = self.dConfig["debug"]
+                if not isinstance(dDebug, dict):
+                    return False
+                bDebug = dDebug.get("enabled", True)
+            else:
+                bDebug = True
+
+            if not isinstance(bDebug, bool):
                 return False
 
             dRuntime = self.dConfig.get("runtime", {})
@@ -178,6 +192,7 @@ class BtwToml:
             self.sName = dProject["name"]
             self.tLang = tLang
             self.sVersion = dProject["version"]
+            self.bDebug = bDebug
 
             setLangs = {sItem.strip().lower() for sItem in tLang}
             self.bUseC = "c" in setLangs

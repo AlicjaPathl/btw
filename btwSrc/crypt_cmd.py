@@ -303,6 +303,8 @@ def fDecrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
         if not oToml.bLoadFromDict(dConfig):
             oLog.fDebug("decrypted btw.toml has invalid configuration")
             return 1
+        if not oToml.bDebug:
+            oLog.bDebug = False
     else:
         if not oToml.bLoad():
             oLog.fDebug("toml loading failed")

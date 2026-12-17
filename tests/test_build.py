@@ -151,6 +151,67 @@ count = 4
         self.assertEqual(rCached.returncode, 0, rCached.stdout + rCached.stderr)
         self.assertEqual(rCached.stdout.count("cached (unchanged)"), 9)
 
+    def test_toml_debug_toggle_and_cli_silence(self):
+        self.oTomlPath.write_text("""[projekt]
+name = "dbg"
+lang = ["py"]
+version = "0.0.1v"
+debug = false
+
+[runtime]
+run = "py"
+file = "app.py"
+flags = []
+""", encoding="utf-8")
+        oToml = BtwToml(str(self.oTomlPath))
+        self.assertTrue(oToml.bLoad())
+        self.assertFalse(oToml.bDebug)
+
+        # Also supports [debug] enabled = false and rejects non-bool
+        self.oTomlPath.write_text("""[projekt]
+name = "dbg"
+lang = ["py"]
+version = "0.0.1v"
+
+[debug]
+enabled = false
+""", encoding="utf-8")
+        self.assertTrue(oToml.bLoad())
+        self.assertFalse(oToml.bDebug)
+
+        self.oTomlPath.write_text("""[projekt]
+name = "dbg"
+lang = ["py"]
+version = "0.0.1v"
+debug = "no"
+""", encoding="utf-8")
+        self.assertFalse(oToml.bLoad())
+
+        # Verify CLI suppresses [debug]: lines when debug = false while preserving program stdout
+        (self.oRoot / "app.py").write_text('print("ONLY_APP_OUTPUT")\n', encoding="utf-8")
+        (self.oRoot / ".btw" / "venv" / "bin").mkdir(parents=True)
+        (self.oRoot / ".btw" / "venv" / "bin" / "python").symlink_to(sys.executable)
+        self.oTomlPath.write_text("""[projekt]
+name = "dbg"
+lang = ["py"]
+version = "0.0.1v"
+debug = false
+
+[runtime]
+run = "py"
+file = "app.py"
+flags = []
+""", encoding="utf-8")
+        rRun = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "btw.py"), "run"],
+            cwd=self.oRoot,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rRun.returncode, 0, rRun.stdout + rRun.stderr)
+        self.assertNotIn("[debug]:", rRun.stdout)
+        self.assertEqual(rRun.stdout.strip(), "ONLY_APP_OUTPUT")
+
 
 if __name__ == "__main__":
     unittest.main()
