@@ -264,33 +264,36 @@ flags = []
         import stat
         (self.oRoot / "app.py").write_text('print("hello py")\n', encoding="utf-8")
         (self.oRoot / ".btw" / "venv" / "bin").mkdir(parents=True)
-        (self.oRoot / ".btw" / "venv" / "bin" / "python").symlink_to(sys.executable)
 
         oBinDir = self.oRoot / "mockbin"
         oBinDir.mkdir()
         oPyInstallerLog = self.oRoot / "pyinstaller.log"
         oWineLog = self.oRoot / "wine.log"
 
-        oMockPyInstaller = oBinDir / "pyinstaller"
-        oMockPyInstaller.write_text(f"""#!/usr/bin/env python3
+        # Mock venv python so real PyInstaller installed on CI runners is not invoked
+        oMockVenvPy = self.oRoot / ".btw" / "venv" / "bin" / "python"
+        oMockVenvPy.write_text(f"""#!{sys.executable}
 import sys
 from pathlib import Path
-if "--version" in sys.argv:
-    print("6.0.0")
+if sys.argv[1:3] == ["-m", "PyInstaller"]:
+    if "--version" in sys.argv:
+        print("6.0.0")
+        raise SystemExit(0)
+    with open({str(oPyInstallerLog)!r}, "a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\\n")
+    dist_dir = Path(sys.argv[sys.argv.index("--distpath") + 1])
+    name = sys.argv[sys.argv.index("--name") + 1]
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    out_file = dist_dir / name
+    out_file.write_bytes(b"\\x7fELF-mock-py")
+    out_file.chmod(0o755)
     raise SystemExit(0)
-with open({str(oPyInstallerLog)!r}, "a") as f:
-    f.write(" ".join(sys.argv[1:]) + "\\n")
-dist_dir = Path(sys.argv[sys.argv.index("--distpath") + 1])
-name = sys.argv[sys.argv.index("--name") + 1]
-dist_dir.mkdir(parents=True, exist_ok=True)
-out_file = dist_dir / name
-out_file.write_bytes(b"\\x7fELF-mock-py")
-out_file.chmod(0o755)
+raise SystemExit(1)
 """, encoding="utf-8")
-        oMockPyInstaller.chmod(oMockPyInstaller.stat().st_mode | stat.S_IEXEC)
+        oMockVenvPy.chmod(oMockVenvPy.stat().st_mode | stat.S_IEXEC)
 
         oMockWine = oBinDir / "wine"
-        oMockWine.write_text(f"""#!/usr/bin/env python3
+        oMockWine.write_text(f"""#!{sys.executable}
 import sys
 from pathlib import Path
 if "--version" in sys.argv:
