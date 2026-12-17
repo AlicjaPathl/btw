@@ -110,7 +110,8 @@ version = "0.0.1v"
         self.oTomlPath.write_text(f"""[projekt]
 name = "par"
 lang = ["c"]
-version = "0.0.1v"
+version = "0.0.2"
+debug = true
 
 [runtime]
 run = "c"
@@ -211,6 +212,173 @@ flags = []
         self.assertEqual(rRun.returncode, 0, rRun.stdout + rRun.stderr)
         self.assertNotIn("[debug]:", rRun.stdout)
         self.assertEqual(rRun.stdout.strip(), "ONLY_APP_OUTPUT")
+
+        # Default when 'debug' is omitted must also be False (OFF)
+        self.oTomlPath.write_text("""[projekt]
+name = "dbg"
+lang = ["py"]
+version = "0.0.2"
+
+[runtime]
+run = "py"
+file = "app.py"
+flags = []
+""", encoding="utf-8")
+        oTomlDefault = BtwToml(str(self.oTomlPath))
+        self.assertTrue(oTomlDefault.bLoad())
+        self.assertFalse(oTomlDefault.bDebug)
+
+        rDefaultRun = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "btw.py"), "run"],
+            cwd=self.oRoot,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rDefaultRun.returncode, 0, rDefaultRun.stdout + rDefaultRun.stderr)
+        self.assertNotIn("[debug]:", rDefaultRun.stdout)
+        self.assertEqual(rDefaultRun.stdout.strip(), "ONLY_APP_OUTPUT")
+
+        # Explicit debug = true enables [debug]: output
+        self.oTomlPath.write_text("""[projekt]
+name = "dbg"
+lang = ["py"]
+version = "0.0.2"
+debug = true
+
+[runtime]
+run = "py"
+file = "app.py"
+flags = []
+""", encoding="utf-8")
+        rDbgOn = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "btw.py"), "run"],
+            cwd=self.oRoot,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rDbgOn.returncode, 0, rDbgOn.stdout + rDbgOn.stderr)
+        self.assertIn("[debug]:", rDbgOn.stdout)
+        self.assertIn("ONLY_APP_OUTPUT", rDbgOn.stdout)
+
+    def test_python_build_to_elf_and_exe_with_cache(self):
+        import stat
+        (self.oRoot / "app.py").write_text('print("hello py")\n', encoding="utf-8")
+        (self.oRoot / ".btw" / "venv" / "bin").mkdir(parents=True)
+        (self.oRoot / ".btw" / "venv" / "bin" / "python").symlink_to(sys.executable)
+
+        oBinDir = self.oRoot / "mockbin"
+        oBinDir.mkdir()
+        oPyInstallerLog = self.oRoot / "pyinstaller.log"
+        oWineLog = self.oRoot / "wine.log"
+
+        oMockPyInstaller = oBinDir / "pyinstaller"
+        oMockPyInstaller.write_text(f"""#!/usr/bin/env python3
+import sys
+from pathlib import Path
+if "--version" in sys.argv:
+    print("6.0.0")
+    raise SystemExit(0)
+with open({str(oPyInstallerLog)!r}, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+dist_dir = Path(sys.argv[sys.argv.index("--distpath") + 1])
+name = sys.argv[sys.argv.index("--name") + 1]
+dist_dir.mkdir(parents=True, exist_ok=True)
+out_file = dist_dir / name
+out_file.write_bytes(b"\\x7fELF-mock-py")
+out_file.chmod(0o755)
+""", encoding="utf-8")
+        oMockPyInstaller.chmod(oMockPyInstaller.stat().st_mode | stat.S_IEXEC)
+
+        oMockWine = oBinDir / "wine"
+        oMockWine.write_text(f"""#!/usr/bin/env python3
+import sys
+from pathlib import Path
+if "--version" in sys.argv:
+    print("6.0.0")
+    raise SystemExit(0)
+with open({str(oWineLog)!r}, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+dist_dir = Path(sys.argv[sys.argv.index("--distpath") + 1])
+name = sys.argv[sys.argv.index("--name") + 1]
+dist_dir.mkdir(parents=True, exist_ok=True)
+out_file = dist_dir / f"{{name}}.exe"
+out_file.write_bytes(b"MZ-mock-py-exe")
+""", encoding="utf-8")
+        oMockWine.chmod(oMockWine.stat().st_mode | stat.S_IEXEC)
+
+        self.oTomlPath.write_text("""[projekt]
+name = "pyapp"
+lang = ["py"]
+version = "0.0.2"
+debug = true
+
+[runtime]
+run = "py"
+file = "app.py"
+flags = []
+
+[build]
+workDir = ""
+files = ["app.py"]
+out = "pyapp"
+crossCompile = true
+os = ["linux", "windows"]
+pyFlags = ["--noconsole"]
+""", encoding="utf-8")
+
+        dEnv = os.environ.copy()
+        dEnv["PATH"] = str(oBinDir) + os.pathsep + dEnv["PATH"]
+
+        rRel = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "btw.py"), "release"],
+            cwd=self.oRoot,
+            env=dEnv,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rRel.returncode, 0, rRel.stdout + rRel.stderr)
+        self.assertTrue((self.oRoot / "release" / "pyapp").is_file())
+        self.assertTrue((self.oRoot / "release" / "pyapp.exe").is_file())
+        self.assertIn("--onefile", oPyInstallerLog.read_text())
+        self.assertIn("--noconsole", oPyInstallerLog.read_text())
+        self.assertIn("PyInstaller --onefile", oWineLog.read_text())
+
+        # Second release uses hash cache and does not re-invoke pyinstaller/wine
+        iPyCountBefore = len(oPyInstallerLog.read_text().splitlines())
+        iWineCountBefore = len(oWineLog.read_text().splitlines())
+        rCached = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "btw.py"), "release"],
+            cwd=self.oRoot,
+            env=dEnv,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rCached.returncode, 0, rCached.stdout + rCached.stderr)
+        self.assertEqual(rCached.stdout.count("cached (unchanged)"), 2)
+        self.assertEqual(len(oPyInstallerLog.read_text().splitlines()), iPyCountBefore)
+        self.assertEqual(len(oWineLog.read_text().splitlines()), iWineCountBefore)
+
+        # Mixing .py and .c in [build].files must fail cleanly
+        (self.oRoot / "main.c").write_text("int main(void){return 0;}\n", encoding="utf-8")
+        self.oTomlPath.write_text("""[projekt]
+name = "mix"
+lang = ["py", "c"]
+version = "0.0.2"
+
+[build]
+workDir = ""
+files = ["app.py", "main.c"]
+out = "mix"
+""", encoding="utf-8")
+        rMix = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "btw.py"), "build"],
+            cwd=self.oRoot,
+            env=dEnv,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(rMix.returncode, 0)
+        self.assertIn("cannot mix .py", rMix.stderr)
 
 
 if __name__ == "__main__":

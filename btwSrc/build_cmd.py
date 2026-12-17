@@ -7,6 +7,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from btwSrc.toml_parse import sNormalizeArch, sNormalizeOs
+from btwSrc.venv_utils import oGetVenvPython
 
 
 def sHostOs():
@@ -178,19 +179,248 @@ def _iRunCompileTask(aCmd, sMode, sTargetPrefix, oLog, bCaptureOutput):
     return oRes.returncode
 
 
-def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
-    """Compile .c and .asm sources incrementally into .btw/oFiles and link to build/ or release/."""
-    if not oToml.bLoad():
-        oLog.fDebug("toml loading failed")
+def _aResolvePythonTool(oVenvPath, sModule, sBinName):
+    """Find a working runner for a Python packaging tool (PyInstaller/Nuitka)."""
+    aCandidates = []
+    if oVenvPath is not None:
+        oVenvPy = oGetVenvPython(oVenvPath)
+        if oVenvPy.exists():
+            aCandidates.append([str(oVenvPy), "-m", sModule])
+    for sPyName in ("python3", "python"):
+        sPy = shutil.which(sPyName)
+        if sPy:
+            aCandidates.append([sPy, "-m", sModule])
+    sDirect = shutil.which(sBinName)
+    if sDirect:
+        aCandidates.append([sDirect])
+
+    for aPrefix in aCandidates:
+        try:
+            oCheck = subprocess.run(
+                [*aPrefix, "--version"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if oCheck.returncode == 0:
+                return aPrefix
+        except OSError:
+            continue
+    return None
+
+
+def _aResolveWinePythonTool(sModule):
+    """Find Windows Python + packaging tool via Wine when cross-compiling from Linux."""
+    sWine = shutil.which("wine")
+    if not sWine:
+        return None
+    for sWinPy in ("python", "py"):
+        aPrefix = [sWine, sWinPy, "-m", sModule]
+        try:
+            oCheck = subprocess.run(
+                [*aPrefix, "--version"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if oCheck.returncode == 0:
+                return aPrefix
+        except OSError:
+            continue
+    return None
+
+
+def _sHashPyFiles(aPyPaths, sMode, sCompiler, tPyFlags, sOutName):
+    oHash = hashlib.sha256()
+    oHash.update(
+        json.dumps(
+            {
+                "mode": sMode,
+                "compiler": sCompiler,
+                "flags": tPyFlags,
+                "out": sOutName,
+            }
+        ).encode("utf-8")
+    )
+    oHash.update(b"\0")
+    for oPath in aPyPaths:
+        oHash.update(oPath.as_posix().encode("utf-8"))
+        oHash.update(b"\0")
+        oHash.update(_sHashFile(oPath).encode("utf-8"))
+        oHash.update(b"\0")
+    return oHash.hexdigest()
+
+
+def _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath):
+    """Build Python project into standalone ELF (Linux) and/or EXE (Windows)."""
+    sOut = oToml.sOut.strip()
+    if not sOut:
+        oLog.fError("missing [build].out in btw.toml")
         return 1
 
+    oWorkDir = Path(oToml.sWorkDir) if oToml.sWorkDir else Path(".")
+    aPyPaths = []
+    if oToml.tBuildFiles:
+        for sRelFile in dict.fromkeys(oToml.tBuildFiles):
+            oSrcPath = oWorkDir / sRelFile
+            if not oSrcPath.is_file():
+                oLog.fError("source file not found: %s", oSrcPath)
+                return 1
+            aPyPaths.append(oSrcPath)
+    else:
+        sEntry = oToml.sFile.strip()
+        if not sEntry:
+            oLog.fError("no Python entry file in [build].files or [runtime].file")
+            return 1
+        oDirect = Path(sEntry)
+        oInWorkDir = oWorkDir / sEntry
+        if oDirect.is_file():
+            aPyPaths.append(oDirect)
+        elif oInWorkDir.is_file():
+            aPyPaths.append(oInWorkDir)
+        else:
+            oLog.fError("Python entry file not found: %s", sEntry)
+            return 1
+
+    oEntryPath = aPyPaths[0]
+    oOutDir = Path("release" if sMode == "release" else "build")
+    oObjDir = Path(oObjDir)
+    oHashesFile = Path(oHashesFile)
+    oObjDir.mkdir(parents=True, exist_ok=True)
+    oOutDir.mkdir(parents=True, exist_ok=True)
+
+    tTargets = _tResolveTargets(oToml, bHostOnly)
+    tAllArches = list(dict.fromkeys(sArch for _, sArch in tTargets))
+    dAllHashes = _dLoadHashes(oHashesFile)
+
+    sCompiler = oToml.sPyCompiler
+    sModule = "nuitka" if sCompiler == "nuitka" else "PyInstaller"
+    sBinName = "nuitka" if sCompiler == "nuitka" else "pyinstaller"
+    sCurOs = sHostOs()
+
+    for sTargetOs, sTargetArch in tTargets:
+        if sTargetOs not in ("linux", "windows"):
+            oLog.fError("unsupported target OS for Python build: %s", sTargetOs)
+            return 1
+
+        sTargetPrefix = f"{sTargetOs}-{sTargetArch}"
+        oTargetObjDir = oObjDir / sTargetPrefix
+        oTargetObjDir.mkdir(parents=True, exist_ok=True)
+
+        sOutName = sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches)
+        oOutBinary = oOutDir / sOutName
+
+        sCacheKey = f"py:{sTargetPrefix}:{oEntryPath.as_posix()}"
+        sCombinedHash = _sHashPyFiles(aPyPaths, sMode, sCompiler, oToml.tPyFlags, sOutName)
+        dCached = dAllHashes.get(sCacheKey, {})
+        if (
+            oOutBinary.exists()
+            and isinstance(dCached, dict)
+            and dCached.get("hash") == sCombinedHash
+        ):
+            oLog.fDebug("cached (unchanged) [%s]: %s", sTargetPrefix, oEntryPath.as_posix())
+            continue
+
+        if sTargetOs == sCurOs:
+            aToolPrefix = _aResolvePythonTool(oVenvPath, sModule, sBinName)
+            if aToolPrefix is None:
+                oLog.fError(
+                    "%s not found (install with 'btw --install-pip %s')",
+                    sBinName,
+                    sBinName,
+                )
+                return 1
+        elif sTargetOs == "windows" and sCurOs == "linux":
+            aToolPrefix = _aResolveWinePythonTool(sModule)
+            if aToolPrefix is None:
+                oLog.fError(
+                    "cannot cross-compile Python to windows on linux without wine + Windows Python (%s); run on Windows or set os = [\"linux\"]",
+                    sBinName,
+                )
+                return 1
+        else:
+            oLog.fError(
+                "cannot cross-compile Python to %s from %s",
+                sTargetOs,
+                sCurOs,
+            )
+            return 1
+
+        oPyWorkDir = oTargetObjDir / "pybuild"
+        oPyWorkDir.mkdir(parents=True, exist_ok=True)
+
+        if sCompiler == "nuitka":
+            aCmd = [
+                *aToolPrefix,
+                "--onefile",
+                f"--output-dir={oOutDir}",
+                f"--output-filename={sOutName}",
+                "--remove-output",
+                *oToml.tPyFlags,
+                str(oEntryPath),
+            ]
+        else:
+            sNameArg = (
+                sOutName[:-4]
+                if sTargetOs == "windows" and sOutName.lower().endswith(".exe")
+                else sOutName
+            )
+            aCmd = [
+                *aToolPrefix,
+                "--onefile",
+                "--noconfirm",
+                "--clean",
+                "--name",
+                sNameArg,
+                "--distpath",
+                str(oOutDir),
+                "--workpath",
+                str(oPyWorkDir),
+                "--specpath",
+                str(oPyWorkDir),
+            ]
+            if oEntryPath.parent != Path(".") and oEntryPath.parent.is_dir():
+                aCmd.extend(["--paths", str(oEntryPath.parent)])
+            if oWorkDir != Path(".") and oWorkDir.is_dir():
+                aCmd.extend(["--paths", str(oWorkDir)])
+            if sMode == "release" and sTargetOs == "linux" and shutil.which("strip"):
+                aCmd.append("--strip")
+            aCmd.extend([*oToml.tPyFlags, str(oEntryPath)])
+
+        oLog.fDebug("compiling python (%s, %s): %s", sMode, sTargetPrefix, " ".join(aCmd))
+        oRes = subprocess.run(aCmd)
+        if oRes.returncode != 0:
+            dAllHashes.pop(sCacheKey, None)
+            _vSaveHashes(oHashesFile, dAllHashes)
+            return oRes.returncode
+
+        dAllHashes[sCacheKey] = {"hash": sCombinedHash}
+        _vSaveHashes(oHashesFile, dAllHashes)
+
+    return 0
+
+
+def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oVenvPath=None):
+    """Compile C/ASM or Python sources incrementally into .btw/oFiles and link to build/ or release/."""
+    if not oToml.bLoad():
+        oLog.fError("toml loading failed")
+        return 1
+
+    aExts = {Path(sItem).suffix.lower() for sItem in oToml.tBuildFiles}
+    if ".py" in aExts:
+        if len(aExts) > 1:
+            oLog.fError("cannot mix .py with .c/.asm in [build].files")
+            return 1
+        return _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath)
+
+    if not oToml.tBuildFiles and oToml.bUsePy and not oToml.bUseC and not oToml.bUseAsm:
+        return _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath)
+
     if not oToml.tBuildFiles:
-        oLog.fDebug("no files defined in [build].files")
+        oLog.fError("no files defined in [build].files")
         return 1
 
     sOut = oToml.sOut.strip()
     if not sOut:
-        oLog.fDebug("missing [build].out in btw.toml")
+        oLog.fError("missing [build].out in btw.toml")
         return 1
 
     oWorkDir = Path(oToml.sWorkDir) if oToml.sWorkDir else Path(".")
@@ -213,7 +443,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
     for sTargetOs, sTargetArch in tTargets:
         dToolchain = _dGetToolchain(sTargetOs, sTargetArch, sMode)
         if dToolchain is None:
-            oLog.fDebug("unsupported target: %s/%s", sTargetOs, sTargetArch)
+            oLog.fError("unsupported target: %s/%s", sTargetOs, sTargetArch)
             return 1
 
         sTargetPrefix = f"{sTargetOs}-{sTargetArch}"
@@ -235,7 +465,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
         for sRelFile in tUniqueFiles:
             oSrcPath = oWorkDir / sRelFile
             if not oSrcPath.is_file():
-                oLog.fDebug("source file not found: %s", oSrcPath)
+                oLog.fError("source file not found: %s", oSrcPath)
                 return 1
 
             oObjPath = _oSafeObjPath(oTargetObjDir, sRelFile)
@@ -264,7 +494,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
             if sExt == ".c":
                 sGcc = dToolchain["gcc"]
                 if shutil.which(sGcc) is None:
-                    oLog.fDebug("%s not found in PATH", sGcc)
+                    oLog.fError("%s not found in PATH", sGcc)
                     return 1
                 aCmd = [sGcc, "-c", *dToolchain["c_flags"], *oToml.tCFlags]
                 for oIncludeDir in tIncludeDirs:
@@ -273,7 +503,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
                 aCmd.extend([str(oSrcPath), "-o", str(oObjPath)])
             elif sExt == ".asm":
                 if shutil.which("nasm") is None:
-                    oLog.fDebug("nasm not found in PATH (install nasm)")
+                    oLog.fError("nasm not found in PATH (install nasm)")
                     return 1
                 aCmd = ["nasm", "-f", dToolchain["nasm_fmt"], *dToolchain["nasm_flags"]]
                 for oIncludeDir in tIncludeDirs:
@@ -282,7 +512,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
                         aCmd.extend(["-I", sIncDir])
                 aCmd.extend([str(oSrcPath), "-o", str(oObjPath)])
             else:
-                oLog.fDebug("unsupported source extension: %s", oSrcPath)
+                oLog.fError("unsupported source extension: %s", oSrcPath)
                 return 1
 
             aCompileTasks.append((sSrcKey, sSrcHash, aCmd))
@@ -360,7 +590,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False):
         if bNeedLink:
             sLinker = dToolchain["gcc"]
             if shutil.which(sLinker) is None:
-                oLog.fDebug("%s not found in PATH for linking", sLinker)
+                oLog.fError("%s not found in PATH for linking", sLinker)
                 return 1
 
             oRspPath = None

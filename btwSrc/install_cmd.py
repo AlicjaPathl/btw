@@ -26,7 +26,7 @@ def fInstallPip(oConfigDir, oVenvPath, tPackages, oLog):
     elif importlib.util.find_spec("pip") is not None:
         aCmd = [sys.executable, "-m", "pip", "--python", str(oVenvPython), "install", *tPackages]
     else:
-        oLog.fDebug("pip is not available (install python3-venv or pip)")
+        oLog.fError("pip is not available (install python3-venv or pip)")
         return 1
 
     oLog.fDebug("installing in venv: %s", ", ".join(tPackages))
@@ -63,15 +63,15 @@ def _iAddWindowsUserPath(oBinDir, oLog):
     return 0
 
 
-def fInstallBuild(oToml, oObjDir, oHashesFile, oLog):
+def fInstallBuild(oToml, oObjDir, oHashesFile, oLog, oVenvPath=None):
     """Build host binary in build/ and install it to /usr/bin (Linux) or PATH bin (Windows)."""
     if not oToml.bLoad():
-        oLog.fDebug("toml loading failed")
+        oLog.fError("toml loading failed")
         return 1
 
     sOut = oToml.sOut.strip()
     if not sOut:
-        oLog.fDebug("missing [build].out in btw.toml")
+        oLog.fError("missing [build].out in btw.toml")
         return 1
 
     iBuildCode = fBuild(
@@ -81,6 +81,7 @@ def fInstallBuild(oToml, oObjDir, oHashesFile, oLog):
         oLog,
         sMode="build",
         bHostOnly=True,
+        oVenvPath=oVenvPath,
     )
     if iBuildCode != 0:
         return iBuildCode
@@ -90,7 +91,7 @@ def fInstallBuild(oToml, oObjDir, oHashesFile, oLog):
     sBinName = sResolveOutputName(sOut, sCurOs, sCurArch, [sCurArch])
     oSrcBin = Path("build") / sBinName
     if not oSrcBin.is_file():
-        oLog.fDebug("built binary not found: %s", oSrcBin)
+        oLog.fError("built binary not found: %s", oSrcBin)
         return 1
 
     if os.name == "nt":
@@ -110,7 +111,7 @@ def fInstallBuild(oToml, oObjDir, oHashesFile, oLog):
         return 0
 
     if shutil.which("sudo") is None:
-        oLog.fDebug("cannot write to /usr/bin and sudo is not available")
+        oLog.fError("cannot write to /usr/bin and sudo is not available")
         return 1
 
     aCmd = ["sudo", "install", "-m", "755", str(oSrcBin), str(oDest)]

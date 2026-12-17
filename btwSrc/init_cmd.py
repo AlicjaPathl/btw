@@ -6,8 +6,8 @@ def _vCreateToml(sConfigFile, oLog):
     sToml = """[projekt]
 name = "name"
 lang = []
-version = "0.0.1v"
-debug = true
+version = "0.0.2"
+debug = false
 
 [runtime]
 run = ""
@@ -74,4 +74,4 @@ def fInit(oConfigDir, sConfigFile, oObjDir, oVenvPath, oToml, oLog):
             oToml.sOut,
         )
     else:
-        oLog.fDebug("toml loading failed")
+        oLog.fError("toml loading failed")

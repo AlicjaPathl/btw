@@ -82,30 +82,30 @@ def _bIsEncryptedFile(oFilePath):
 def _sResolvePassword(sPassword, bConfirm, oLog):
     if sPassword is not None:
         if not sPassword:
-            oLog.fDebug("encryption password cannot be empty")
+            oLog.fError("encryption password cannot be empty")
             return None
         return sPassword
 
     sEnv = os.environ.get(_ENV_PASSWORD_VAR)
     if sEnv is not None:
         if not sEnv:
-            oLog.fDebug("%s cannot be empty", _ENV_PASSWORD_VAR)
+            oLog.fError("%s cannot be empty", _ENV_PASSWORD_VAR)
             return None
         return sEnv
 
     if not sys.stdin.isatty():
-        oLog.fDebug("no TTY for password prompt (set %s)", _ENV_PASSWORD_VAR)
+        oLog.fError("no TTY for password prompt (set %s)", _ENV_PASSWORD_VAR)
         return None
 
     sFirst = getpass.getpass("Password: ")
     if not sFirst:
-        oLog.fDebug("encryption password cannot be empty")
+        oLog.fError("encryption password cannot be empty")
         return None
 
     if bConfirm:
         sSecond = getpass.getpass("Confirm password: ")
         if sFirst != sSecond:
-            oLog.fDebug("passwords do not match")
+            oLog.fError("passwords do not match")
             return None
 
     return sFirst
@@ -118,26 +118,26 @@ def _tCollectTargets(oProjectRoot, oToml, oLog):
     for sEntry in oToml.tCryptFiles:
         sClean = sEntry.strip()
         if not sClean:
-            oLog.fDebug("empty path entry in [crypt].files")
+            oLog.fError("empty path entry in [crypt].files")
             return None
 
         oEntryPath = Path(sClean)
         if oEntryPath.is_absolute():
-            oLog.fDebug("absolute path not allowed in [crypt].files: %s", sClean)
+            oLog.fError("absolute path not allowed in [crypt].files: %s", sClean)
             return None
 
         oCandidate = oRoot / oEntryPath
         if oCandidate.is_symlink():
-            oLog.fDebug("symlink target not allowed in [crypt].files: %s", sClean)
+            oLog.fError("symlink target not allowed in [crypt].files: %s", sClean)
             return None
 
         oResolved = oCandidate.resolve()
         if not oResolved.is_relative_to(oRoot) or oResolved == oRoot:
-            oLog.fDebug("path escapes project root in [crypt].files: %s", sClean)
+            oLog.fError("path escapes project root in [crypt].files: %s", sClean)
             return None
 
         if not oCandidate.exists():
-            oLog.fDebug("path in [crypt].files does not exist: %s", sClean)
+            oLog.fError("path in [crypt].files does not exist: %s", sClean)
             return None
 
         if oCandidate.is_file():
@@ -161,7 +161,7 @@ def _tCollectTargets(oProjectRoot, oToml, oLog):
                     setTargets.add(oItemResolved)
 
     if not setTargets:
-        oLog.fDebug("no files resolved from [crypt] configuration")
+        oLog.fError("no files resolved from [crypt] configuration")
         return None
 
     return sorted(setTargets)
@@ -208,7 +208,7 @@ def _bCommitStaged(aStaged, oLog):
             os.replace(oTmpPath, oTargetPath)
         return True
     except OSError as oErr:
-        oLog.fDebug("atomic file replace failed: %s", oErr)
+        oLog.fError("atomic file replace failed: %s", oErr)
         _vCleanupStaged(aStaged)
         return False
 
@@ -217,7 +217,7 @@ def fEncrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
     """Encrypt files configured in [crypt] using AES-256-GCM."""
     tCrypto = _tImportCrypto()
     if tCrypto is None:
-        oLog.fDebug("cryptography package is required (not installed in current Python)")
+        oLog.fError("cryptography package is required (not installed in current Python)")
         return 1
 
     oRoot = Path(sProjectRoot).resolve()
@@ -226,15 +226,15 @@ def fEncrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
         oConfPath = oRoot / oConfPath
 
     if oConfPath.exists() and _bIsEncryptedFile(oConfPath):
-        oLog.fDebug("btw.toml is already encrypted — run 'btw decrypt' first")
+        oLog.fError("btw.toml is already encrypted — run 'btw decrypt' first")
         return 1
 
     if not oToml.bLoad():
-        oLog.fDebug("toml loading failed")
+        oLog.fError("toml loading failed")
         return 1
 
     if not oToml.bHasCrypt:
-        oLog.fDebug("missing [crypt] section in btw.toml")
+        oLog.fError("missing [crypt] section in btw.toml")
         return 1
 
     tTargets = _tCollectTargets(oRoot, oToml, oLog)
@@ -243,7 +243,7 @@ def fEncrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
 
     for oTarget in tTargets:
         if _bIsEncryptedFile(oTarget):
-            oLog.fDebug("file is already encrypted: %s", oTarget.relative_to(oRoot))
+            oLog.fError("file is already encrypted: %s", oTarget.relative_to(oRoot))
             return 1
 
     sResolvedPwd = _sResolvePassword(sPassword, bConfirm=True, oLog=oLog)
@@ -257,7 +257,7 @@ def fEncrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
             oTmpPath = _oStageWrite(oTarget, bEnc)
             aStaged.append((oTmpPath, oTarget))
     except OSError as oErr:
-        oLog.fDebug("failed staging encrypted file: %s", oErr)
+        oLog.fError("failed staging encrypted file: %s", oErr)
         _vCleanupStaged(aStaged)
         return 1
 
@@ -272,7 +272,7 @@ def fDecrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
     """Decrypt files configured in [crypt] after verifying AES-256-GCM integrity."""
     tCrypto = _tImportCrypto()
     if tCrypto is None:
-        oLog.fDebug("cryptography package is required (not installed in current Python)")
+        oLog.fError("cryptography package is required (not installed in current Python)")
         return 1
     _, _, InvalidTag = tCrypto
 
@@ -282,7 +282,7 @@ def fDecrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
         oConfPath = oRoot / oConfPath
 
     if not oConfPath.exists():
-        oLog.fDebug("btw.toml not found: %s", oConfPath)
+        oLog.fError("btw.toml not found: %s", oConfPath)
         return 1
 
     sResolvedPwd = None
@@ -294,24 +294,23 @@ def fDecrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
             bConfPlain = bDecryptBytes(oConfPath.read_bytes(), sResolvedPwd)
             dConfig = tomllib.loads(bConfPlain.decode("utf-8"))
         except InvalidTag:
-            oLog.fDebug("decryption failed: invalid password or corrupted btw.toml")
+            oLog.fError("decryption failed: invalid password or corrupted btw.toml")
             return 1
         except (ValueError, UnicodeDecodeError, tomllib.TOMLDecodeError, OSError) as oErr:
-            oLog.fDebug("failed to decrypt btw.toml: %s", oErr)
+            oLog.fError("failed to decrypt btw.toml: %s", oErr)
             return 1
 
         if not oToml.bLoadFromDict(dConfig):
-            oLog.fDebug("decrypted btw.toml has invalid configuration")
+            oLog.fError("decrypted btw.toml has invalid configuration")
             return 1
-        if not oToml.bDebug:
-            oLog.bDebug = False
+        oLog.bDebug = oToml.bDebug
     else:
         if not oToml.bLoad():
-            oLog.fDebug("toml loading failed")
+            oLog.fError("toml loading failed")
             return 1
 
     if not oToml.bHasCrypt:
-        oLog.fDebug("missing [crypt] section in btw.toml")
+        oLog.fError("missing [crypt] section in btw.toml")
         return 1
 
     tTargets = _tCollectTargets(oRoot, oToml, oLog)
@@ -330,14 +329,14 @@ def fDecrypt(oToml, oLog, sProjectRoot=".", sPassword=None):
             oTmpPath = _oStageWrite(oTarget, bPlain)
             aStaged.append((oTmpPath, oTarget))
         except InvalidTag:
-            oLog.fDebug(
+            oLog.fError(
                 "decryption failed (wrong password or corrupted data): %s",
                 oTarget.relative_to(oRoot),
             )
             _vCleanupStaged(aStaged)
             return 1
         except (ValueError, OSError) as oErr:
-            oLog.fDebug(
+            oLog.fError(
                 "decryption failed for %s: %s",
                 oTarget.relative_to(oRoot),
                 oErr,

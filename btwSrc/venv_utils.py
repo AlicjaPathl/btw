@@ -26,5 +26,5 @@ def bCreateVenv(oConfigDir, oVenvPath, oLog):
         oLog.fDebug("venv created in %s (with_pip=%s)", oVenvPath, bWithPip)
         return True
     except (OSError, subprocess.CalledProcessError) as oErr:
-        oLog.fDebug("venv creation failed: %s", oErr)
+        oLog.fError("venv creation failed: %s", oErr)
         return False

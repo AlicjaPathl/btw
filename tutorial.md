@@ -1,4 +1,4 @@
-# Tutorial BTW (`0.0.1v`)
+# Tutorial BTW (`0.0.2`)
 
 Ten poradnik pokazuje krok po kroku, jak używać narzędzia **BTW** do prowadzenia projektów w Pythonie, C oraz asemblerze (NASM), a także jak szyfrować wrażliwe pliki projektu.
 
@@ -7,9 +7,9 @@ Ten poradnik pokazuje krok po kroku, jak używać narzędzia **BTW** do prowadze
 ## 1. Instalacja
 
 ### Linux (Debian / Ubuntu) z paczki `.deb`
-Pobierz `btw_0.0.1_amd64.deb` z GitHub Releases i zainstaluj:
+Pobierz `btw_0.0.2_amd64.deb` z GitHub Releases i zainstaluj:
 ```bash
-sudo apt install ./btw_0.0.1_amd64.deb
+sudo apt install ./btw_0.0.2_amd64.deb
 btw --help
 ```
 
@@ -72,6 +72,33 @@ btw run
 ```
 `btw run` automatycznie użyje Pythona z `.btw/venv` i przekaże `flags` do `main.py`.
 
+### Kompilacja projektu Pythona do ELF (Linux) / `.exe` (Windows)
+Zainstaluj `pyinstaller` do `.btw/venv` (jednorazowo):
+```bash
+btw --install-pip pyinstaller
+```
+Następnie ustaw sekcję `[build]` w `.btw/btw.toml`:
+```toml
+[projekt]
+name = "moj-skrypt"
+lang = ["py"]
+version = "0.0.2"
+debug = false
+
+[runtime]
+run = "py"
+file = "main.py"
+flags = []
+
+[build]
+workDir = ""
+files = ["main.py"]
+out = "moj-skrypt"
+crossCompile = true
+os = ["linux"] # na Windowsie: ["windows"]; z Linuxa do .exe wymaga Wine + Windows Python
+```
+Komendy `btw build` oraz `btw release` zbudują gotową binarkę w `build/` lub `release/` (z cache hashy w `.btw/hashes.json`). Opcjonalnie możesz podać `compiler = "nuitka"` oraz `pyFlags = ["--noconsole"]` w `[build]`.
+
 ---
 
 ## 4. Praca z C i ASM (NASM)
@@ -93,8 +120,8 @@ Przykładowy plik `.btw/btw.toml`:
 [projekt]
 name = "moj-program"
 lang = ["c", "asm"]
-version = "0.0.1v"
-debug = true
+version = "0.0.2"
+debug = false
 
 [runtime]
 run = "c"

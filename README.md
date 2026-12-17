@@ -1,4 +1,4 @@
-# BTW (`0.0.1v`)
+# BTW (`0.0.2`)
 
 Lekki system budowania i narzędzie CLI do projektów w **C**, **ASM (NASM)** oraz **Pythonie**.
 
@@ -6,9 +6,10 @@ Pełny poradnik krok po kroku po polsku znajdziesz w [tutorial.md](tutorial.md).
 
 ## Możliwości
 
-- **Inicjalizacja projektu (`btw init`)**: tworzy `.btw/btw.toml`, `.btw/oFiles/` oraz środowisko wirtualne `.btw/venv/`.
+- **Inicjalizacja projektu (`btw init`)**: tworzy `.btw/btw.toml` (domyślnie `debug = false`), `.btw/oFiles/` oraz środowisko wirtualne `.btw/venv/`.
 - **Budowanie przyrostowe (`btw build`, `btw release`)**:
-  - Kompilacja `.c` (`gcc` / `mingw-w64`) oraz `.asm` (`nasm`) do `.btw/oFiles/<os>-<arch>/`.
+  - **C / ASM**: kompilacja `.c` (`gcc` / `mingw-w64`) oraz `.asm` (`nasm`) do `.btw/oFiles/<os>-<arch>/`.
+  - **Python**: kompilacja projektów `.py` do natywnego pliku wykonywalnego **ELF** (Linux) lub **`.exe`** (Windows / Linux przez Wine) za pomocą `pyinstaller` (lub `nuitka`).
   - Cache hashy SHA-256 w `.btw/hashes.json` (źródła, nagłówki z `include`, tryb `build`/`release`, flagi) — rekompiluje tylko zmienione pliki.
   - Równoległa kompilacja przez sekcję `[jobs]` oraz linkowanie dużych projektów przez `@link.rsp`.
   - Cross-kompilacja z konfiguracji `[build]` (`linux` ELF oraz `windows` `.exe`).
@@ -23,11 +24,11 @@ Pełny poradnik krok po kroku po polsku znajdziesz w [tutorial.md](tutorial.md).
 
 ## Instalacja
 
-### Z GitHub Releases (`0.0.1v`)
+### Z GitHub Releases (`0.0.2`)
 
 - **Debian / Ubuntu (`.deb`)**:
   ```bash
-  sudo apt install ./btw_0.0.1_amd64.deb
+  sudo apt install ./btw_0.0.2_amd64.deb
   ```
 - **Linux (sam plik binarny ELF)**:
   ```bash

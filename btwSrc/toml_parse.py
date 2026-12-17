@@ -41,7 +41,7 @@ class BtwToml:
         self.sName = ""
         self.tLang = []
         self.sVersion = ""
-        self.bDebug = True
+        self.bDebug = False
 
         self.bUseC = False
         self.bUseAsm = False
@@ -61,6 +61,8 @@ class BtwToml:
         self.bCrossCompile = False
         self.tCFlags = []
         self.tLdFlags = []
+        self.tPyFlags = []
+        self.sPyCompiler = "pyinstaller"
 
         self.bHasCrypt = False
         self.tCryptFiles = []
@@ -85,9 +87,9 @@ class BtwToml:
                 dDebug = self.dConfig["debug"]
                 if not isinstance(dDebug, dict):
                     return False
-                bDebug = dDebug.get("enabled", True)
+                bDebug = dDebug.get("enabled", False)
             else:
-                bDebug = True
+                bDebug = False
 
             if not isinstance(bDebug, bool):
                 return False
@@ -128,6 +130,8 @@ class BtwToml:
             tOs = dBuild.get("os", [])
             tCFlags = dBuild.get("cFlags", [])
             tLdFlags = dBuild.get("ldFlags", [])
+            tPyFlags = dBuild.get("pyFlags", [])
+            sPyCompiler = dBuild.get("compiler", "pyinstaller")
             bHasCrossKey = "crossCompile" in dBuild
             bCrossCompile = dBuild.get("crossCompile", bool(tArch or tOs))
 
@@ -144,6 +148,10 @@ class BtwToml:
                 or not all(isinstance(sItem, str) for sItem in tCFlags)
                 or not isinstance(tLdFlags, list)
                 or not all(isinstance(sItem, str) for sItem in tLdFlags)
+                or not isinstance(tPyFlags, list)
+                or not all(isinstance(sItem, str) for sItem in tPyFlags)
+                or not isinstance(sPyCompiler, str)
+                or sPyCompiler.strip().lower() not in ("pyinstaller", "nuitka")
                 or not isinstance(bCrossCompile, bool)
             ):
                 return False
@@ -213,6 +221,8 @@ class BtwToml:
             self.bCrossCompile = bCrossCompile if bHasCrossKey else bool(self.tArch or self.tOs)
             self.tCFlags = tCFlags
             self.tLdFlags = tLdFlags
+            self.tPyFlags = tPyFlags
+            self.sPyCompiler = sPyCompiler.strip().lower()
 
             self.bHasCrypt = bHasCrypt
             self.tCryptFiles = tCryptFiles

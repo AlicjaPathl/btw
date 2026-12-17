@@ -18,7 +18,7 @@ class Btw:
         self.oVenvPath = self.oPath / "venv"
         self.oObjDir = self.oPath / "oFiles"
         self.oHashesFile = self.oPath / "hashes.json"
-        self.oLog = BtwLogger(bDebug=True)
+        self.oLog = BtwLogger(bDebug=False)
         self.oParserArgs = BtwArgs()
         self.sCommand = self.oParserArgs.sGetCommand()
         self.tInstallPip = self.oParserArgs.tGetInstallPip()
@@ -38,7 +38,13 @@ class Btw:
                 sys.exit(iCode)
 
         if self.bInstallBuild:
-            iCode = fInstallBuild(self.oToml, self.oObjDir, self.oHashesFile, self.oLog)
+            iCode = fInstallBuild(
+                self.oToml,
+                self.oObjDir,
+                self.oHashesFile,
+                self.oLog,
+                oVenvPath=self.oVenvPath,
+            )
             if iCode != 0:
                 sys.exit(iCode)
 
@@ -52,11 +58,25 @@ class Btw:
                 self.oLog,
             )
         elif self.sCommand == "build":
-            iCode = fBuild(self.oToml, self.oObjDir, self.oHashesFile, self.oLog, sMode="build")
+            iCode = fBuild(
+                self.oToml,
+                self.oObjDir,
+                self.oHashesFile,
+                self.oLog,
+                sMode="build",
+                oVenvPath=self.oVenvPath,
+            )
             if iCode != 0:
                 sys.exit(iCode)
         elif self.sCommand == "release":
-            iCode = fBuild(self.oToml, self.oObjDir, self.oHashesFile, self.oLog, sMode="release")
+            iCode = fBuild(
+                self.oToml,
+                self.oObjDir,
+                self.oHashesFile,
+                self.oLog,
+                sMode="release",
+                oVenvPath=self.oVenvPath,
+            )
             if iCode != 0:
                 sys.exit(iCode)
         elif self.sCommand == "run":

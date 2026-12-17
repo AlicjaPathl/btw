@@ -40,10 +40,10 @@ jobs:
 
       - name: Build Debian package (.deb)
         run: |
-          RAW_VER="${GITHUB_REF_NAME:-0.0.1v}"
+          RAW_VER="${GITHUB_REF_NAME:-0.0.2}"
           DEB_VER="$(echo "$RAW_VER" | sed -E 's/^v//; s/v$//')"
           if ! echo "$DEB_VER" | grep -qE '^[0-9]'; then
-            DEB_VER="0.0.1"
+            DEB_VER="0.0.2"
           fi
           mkdir -p deb_pkg/DEBIAN deb_pkg/usr/bin
           chmod 755 deb_pkg deb_pkg/DEBIAN deb_pkg/usr deb_pkg/usr/bin
