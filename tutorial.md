@@ -151,11 +151,14 @@ count = 0
 `btw` zapisuje hashe SHA-256 w `.btw/hashes.json`:
 - jeśli nie zmieniłeś pliku `.c`/`.asm`, nagłówków w `include/`, flag ani trybu (`build`/`release`), plik nie jest kompilowany ponownie (`cached (unchanged)`),
 - jeśli zmienisz jeden plik źródłowy, rekompiluje się tylko on,
-- jeśli zmienisz plik w `include/` lub przełączysz `build` ↔ `release`, rekompilują się powiązane pliki.
+- jeśli zmienisz plik w `include/`, rekompilują się tylko te pliki `.c`/`.asm`, które go faktycznie dołączają (dzięki plikom zależności `.d` generowanym przez `gcc -MMD` / `nasm -MD`),
+- jeśli przełączysz `build` ↔ `release`, niezmienione obiekty są odtwarzane z `.btw/cache/` (gdy używasz `btw cache`).
 
 ### Dodatkowe opcje `[build]` i `[jobs]`
-- `include` może być pojedynczym katalogiem (`"include/"`) lub listą (`["include/", "vendor/inc/"]`).
-- Opcjonalne `cFlags = ["-Wall", "-Wextra"]` oraz `ldFlags = ["-lm"]` pozwalają przekazać dodatkowe flagi kompilatora i linkera.
+- `files` obsługuje wildcardy względem `workDir`, np. `files = ["*.c", "modules/**/*.c", "*.asm"]`.
+- `include` może być pojedynczym katalogiem (`"include/"`), listą (`["include/", "vendor/inc/"]`) lub używać wildcardów (`"modules/*/include"`).
+- `cFlags = ["-Wall", "-Wextra"]` oraz `ldFlags = ["-lm"]` przekazują dodatkowe flagi kompilatora i linkera.
+- Tworzenie bibliotek współdzielonych **`.so`** (Linux) i **`.dll`** (Windows): ustaw `type = "shared"`, albo nazwij wyjście z rozszerzeniem `.so`/`.dll` (`out = "libcalc.so"`), albo użyj `outFormat = ["so", "dll"]` (`gcc` automatycznie dodaje `-fPIC` i `-shared`).
 - W `[jobs]`: `count = 0` automatycznie dobiera liczbę rdzeni CPU, a `parallel = false` (lub `count = 1`) kompiluje sekwencyjnie.
 - Jeśli chcesz budować tylko na system lokalny, ustaw `crossCompile = false` (albo zostaw samo swoje `os`).
 
@@ -191,7 +194,45 @@ Polecenie buduje plik wykonywalny dla bieżącego systemu w `build/` i instaluje
 
 ---
 
-## 6. Szyfrowanie i deszyfrowanie plików (`btw encrypt`, `btw decrypt`)
+## 6. Projekty systemów operacyjnych (`[os]`, `[os.image]`, `[os.vm]`)
+
+Dodaj sekcję `[os]` w `.btw/btw.toml`, aby automatycznie budować obrazy ISO/IMG i uruchamiać je w QEMU:
+
+```toml
+[projekt]
+name = "MaroOS"
+lang = ["c", "asm"]
+version = "0.0.2"
+
+[build]
+workDir = "src/"
+files = ["*.c", "*.asm"]
+include = "include/"
+out = "kernel.elf"
+ldFlags = ["-T", "linker.ld", "-nostdlib"]
+crossCompile = false
+
+[os]
+name = "MaroOS"
+arch = "x86_64"          # x86_64, x86, arm64
+bootloader = "limine"    # limine, grub, raw
+
+[os.image]
+format = ["iso", "img"]
+name = "MaroOS"
+
+[os.vm]
+type = "qemu"
+memory = "512M"
+cpu = 2
+```
+
+- `btw build` / `btw release` kompiluje jądro, przygotowuje strukturę bootloadera w `.btw/osStage/` (automatycznie generując `limine.conf` / `grub.cfg`, jeśli brak własnego) i tworzy `build/MaroOS.iso` oraz `build/MaroOS.img`.
+- `btw run` buduje obraz i uruchamia go w `qemu-system-x86_64` (lub `i386` / `aarch64`) z ustawionym RAM (`-m`) i CPU (`-smp`).
+
+---
+
+## 7. Szyfrowanie i deszyfrowanie plików (`btw encrypt`, `btw decrypt`)
 
 Dodaj sekcję `[crypt]` do `.btw/btw.toml`:
 ```toml
@@ -224,7 +265,7 @@ btw decrypt
 
 ---
 
-## 7. Ściąga komend
+## 8. Ściąga komend
 
 | Polecenie | Co robi |
 | --- | --- |
@@ -232,7 +273,24 @@ btw decrypt
 | `btw build` | Kompiluje tryb debugowy do `build/` |
 | `btw release` | Kompiluje tryb zoptymalizowany do `release/` |
 | `btw run` | Uruchamia projekt (`py` w venv albo `c` po `build`) |
+| `btw cache` | Tworzy i zapisuje cache hashy (`.btw/hashes.json`) oraz obiektów (`.btw/cache/`) |
+| `btw clean` | Usuwa `build/`, `release/`, `.btw/oFiles/`, `.btw/cache/` i `.btw/hashes.json` |
 | `btw encrypt` | Szyfruje pliki wskazane w `[crypt]` |
 | `btw decrypt` | Deszyfruje pliki wskazane w `[crypt]` |
 | `btw --install-pip <pakiet...>` | Instaluje pakiety pip do `.btw/venv/` |
 | `btw --install-build` | Instaluje wynik z `build/` do systemu (`/usr/bin` / `PATH`) |
+
+---
+
+## 9. Wersje okienkowe GUI (`btwLinuxGui` i `btwWindowsGui`)
+
+Jeśli nie chcesz korzystać z terminala, możesz uruchomić osobny program graficzny:
+- **Linux**: `./btwLinuxGui` (albo `python3 btwLinuxGui.py`, po instalacji z `.deb` dostępne także z menu aplikacji jako **BTW Linux GUI**).
+- **Windows**: `btwWindowsGui.exe` (albo `btwWindowsGui.bat` / `python btwWindowsGui.py`).
+
+W oknie GUI możesz bez wpisywania poleceń:
+- wybrać katalog projektu i odczytać podsumowanie `.btw/btw.toml`,
+- uruchamiać jednym kliknięciem: `Init`, `Build`, `Release`, `Run`, `Cache`, `Clean`, `Install Build`,
+- instalować pakiety Pythona (`Install Pip`) oraz szyfrować/deszyfrować pliki (`Encrypt` / `Decrypt`),
+- edytować ustawienia projektu zarówno przez formularz, jak i bezpośredni edytor `btw.toml` z walidacją,
+- podglądać logi budowania i wyjście programu na żywo oraz zatrzymywać uruchomiony proces przyciskiem `Stop`.

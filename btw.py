@@ -2,10 +2,13 @@ import sys
 from pathlib import Path
 from btwSrc.args import BtwArgs
 from btwSrc.build_cmd import fBuild
+from btwSrc.cache_cmd import fCache
+from btwSrc.clean_cmd import fClean
 from btwSrc.crypt_cmd import fDecrypt, fEncrypt
 from btwSrc.debug import BtwLogger
 from btwSrc.init_cmd import fInit
 from btwSrc.install_cmd import fInstallBuild, fInstallPip
+from btwSrc.os_cmd import fBuildOsImages
 from btwSrc.run_cmd import fRun
 from btwSrc.toml_parse import BtwToml
 
@@ -17,6 +20,8 @@ class Btw:
         self.oPath = Path(self.sConfigDir)
         self.oVenvPath = self.oPath / "venv"
         self.oObjDir = self.oPath / "oFiles"
+        self.oCacheDir = self.oPath / "cache"
+        self.oOsStageDir = self.oPath / "osStage"
         self.oHashesFile = self.oPath / "hashes.json"
         self.oLog = BtwLogger(bDebug=False)
         self.oParserArgs = BtwArgs()
@@ -58,29 +63,73 @@ class Btw:
                 self.oLog,
             )
         elif self.sCommand == "build":
-            iCode = fBuild(
+            if self.oToml.bLoad() and self.oToml.bHasOs and not self.oToml.tBuildFiles:
+                iCode = 0
+            else:
+                iCode = fBuild(
+                    self.oToml,
+                    self.oObjDir,
+                    self.oHashesFile,
+                    self.oLog,
+                    sMode="build",
+                    oVenvPath=self.oVenvPath,
+                    oCacheDir=self.oCacheDir,
+                )
+            if iCode != 0:
+                sys.exit(iCode)
+            if self.oToml.bHasOs:
+                iCode = fBuildOsImages(self.oToml, self.oOsStageDir, self.oLog, sMode="build")
+                if iCode != 0:
+                    sys.exit(iCode)
+        elif self.sCommand == "release":
+            if self.oToml.bLoad() and self.oToml.bHasOs and not self.oToml.tBuildFiles:
+                iCode = 0
+            else:
+                iCode = fBuild(
+                    self.oToml,
+                    self.oObjDir,
+                    self.oHashesFile,
+                    self.oLog,
+                    sMode="release",
+                    oVenvPath=self.oVenvPath,
+                    oCacheDir=self.oCacheDir,
+                )
+            if iCode != 0:
+                sys.exit(iCode)
+            if self.oToml.bHasOs:
+                iCode = fBuildOsImages(self.oToml, self.oOsStageDir, self.oLog, sMode="release")
+                if iCode != 0:
+                    sys.exit(iCode)
+        elif self.sCommand == "cache":
+            iCode = fCache(
                 self.oToml,
                 self.oObjDir,
+                self.oCacheDir,
                 self.oHashesFile,
                 self.oLog,
-                sMode="build",
-                oVenvPath=self.oVenvPath,
             )
             if iCode != 0:
                 sys.exit(iCode)
-        elif self.sCommand == "release":
-            iCode = fBuild(
-                self.oToml,
+        elif self.sCommand == "clean":
+            iCode = fClean(
                 self.oObjDir,
+                self.oCacheDir,
                 self.oHashesFile,
                 self.oLog,
-                sMode="release",
-                oVenvPath=self.oVenvPath,
+                oOsStageDir=self.oOsStageDir,
             )
             if iCode != 0:
                 sys.exit(iCode)
         elif self.sCommand == "run":
-            iCode = fRun(self.oToml, self.oVenvPath, self.oObjDir, self.oHashesFile, self.oLog)
+            iCode = fRun(
+                self.oToml,
+                self.oVenvPath,
+                self.oObjDir,
+                self.oHashesFile,
+                self.oLog,
+                oCacheDir=self.oCacheDir,
+                oOsStageDir=self.oOsStageDir,
+            )
             if iCode != 0:
                 sys.exit(iCode)
         elif self.sCommand == "encrypt":

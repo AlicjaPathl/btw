@@ -1,4 +1,5 @@
 import getpass
+import glob
 import os
 import shutil
 import sys
@@ -125,6 +126,34 @@ def _tCollectTargets(oProjectRoot, oToml, oLog):
         if oEntryPath.is_absolute():
             oLog.fError("absolute path not allowed in [crypt].files: %s", sClean)
             return None
+
+        if glob.has_magic(sClean):
+            if ".." in oEntryPath.parts:
+                oLog.fError("path escapes project root in [crypt].files: %s", sClean)
+                return None
+            aMatches = sorted(
+                oItem
+                for oItem in oRoot.glob(sClean)
+                if not oItem.is_symlink()
+            )
+            if not aMatches:
+                oLog.fError("wildcard pattern in [crypt].files matched nothing: %s", sClean)
+                return None
+            for oMatch in aMatches:
+                oMatchResolved = oMatch.resolve()
+                if not oMatchResolved.is_relative_to(oRoot) or oMatchResolved == oRoot:
+                    oLog.fError("path escapes project root in [crypt].files: %s", sClean)
+                    return None
+                if oMatch.is_file():
+                    setTargets.add(oMatchResolved)
+                elif oMatch.is_dir():
+                    for oItem in oMatch.rglob("*"):
+                        if oItem.is_symlink() or not oItem.is_file():
+                            continue
+                        oItemResolved = oItem.resolve()
+                        if oItemResolved.is_relative_to(oRoot):
+                            setTargets.add(oItemResolved)
+            continue
 
         oCandidate = oRoot / oEntryPath
         if oCandidate.is_symlink():

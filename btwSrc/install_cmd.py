@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from btwSrc.build_cmd import fBuild, sHostArch, sHostOs, sResolveOutputName
+from btwSrc.build_cmd import _tResolveBuildFormats, fBuild, sHostArch, sHostOs, sResolveOutputName
 from btwSrc.venv_utils import bCreateVenv, oGetVenvPython
 
 
@@ -88,7 +88,9 @@ def fInstallBuild(oToml, oObjDir, oHashesFile, oLog, oVenvPath=None):
 
     sCurOs = sHostOs()
     sCurArch = sHostArch()
-    sBinName = sResolveOutputName(sOut, sCurOs, sCurArch, [sCurArch])
+    aHostFormats = _tResolveBuildFormats(oToml, bHostOnly=True)
+    sHostFmt = aHostFormats[0][2] if aHostFormats else ("exe" if sCurOs == "windows" else "elf")
+    sBinName = sResolveOutputName(sOut, sCurOs, sCurArch, [sCurArch], sFormat=sHostFmt)
     oSrcBin = Path("build") / sBinName
     if not oSrcBin.is_file():
         oLog.fError("built binary not found: %s", oSrcBin)
@@ -103,18 +105,21 @@ def fInstallBuild(oToml, oObjDir, oHashesFile, oLog, oVenvPath=None):
         oLog.fDebug("installed %s -> %s", oSrcBin, oDest)
         return _iAddWindowsUserPath(oInstallDir, oLog)
 
-    oDest = Path("/usr/bin") / sBinName
-    if os.access("/usr/bin", os.W_OK):
+    sLinuxDir = "/usr/lib" if sHostFmt == "so" else "/usr/bin"
+    iMode = 0o644 if sHostFmt == "so" else 0o755
+    sModeStr = "644" if sHostFmt == "so" else "755"
+    oDest = Path(sLinuxDir) / sBinName
+    if os.access(sLinuxDir, os.W_OK):
         shutil.copy2(oSrcBin, oDest)
-        oDest.chmod(0o755)
+        oDest.chmod(iMode)
         oLog.fDebug("installed %s -> %s", oSrcBin, oDest)
         return 0
 
     if shutil.which("sudo") is None:
-        oLog.fError("cannot write to /usr/bin and sudo is not available")
+        oLog.fError("cannot write to %s and sudo is not available", sLinuxDir)
         return 1
 
-    aCmd = ["sudo", "install", "-m", "755", str(oSrcBin), str(oDest)]
+    aCmd = ["sudo", "install", "-m", sModeStr, str(oSrcBin), str(oDest)]
     oLog.fDebug("installing with sudo: %s", " ".join(aCmd))
     oResult = subprocess.run(aCmd)
     return oResult.returncode

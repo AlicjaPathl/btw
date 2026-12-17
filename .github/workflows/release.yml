@@ -26,17 +26,20 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc nasm gcc-mingw-w64-x86-64
+          sudo apt-get install -y gcc nasm gcc-mingw-w64-x86-64 python3-tk tk
           python -m pip install --upgrade pip pyinstaller cryptography
 
       - name: Run unit tests
         run: |
           python3 -m unittest discover -s tests -v
 
-      - name: Build standalone btw (Linux ELF)
+      - name: Build standalone btw & btwLinuxGui (Linux ELF)
         run: |
           pyinstaller --onefile --name btw btw.py
           ./dist/btw --help
+          pyinstaller --onefile --windowed --name btwLinuxGui --hidden-import tkinter --hidden-import btw btwLinuxGui.py
+          ./dist/btwLinuxGui --headless-check
+          ./dist/btwLinuxGui --cli --help
 
       - name: Build Debian package (.deb)
         run: |
@@ -45,9 +48,20 @@ jobs:
           if ! echo "$DEB_VER" | grep -qE '^[0-9]'; then
             DEB_VER="0.0.2"
           fi
-          mkdir -p deb_pkg/DEBIAN deb_pkg/usr/bin
-          chmod 755 deb_pkg deb_pkg/DEBIAN deb_pkg/usr deb_pkg/usr/bin
+          mkdir -p deb_pkg/DEBIAN deb_pkg/usr/bin deb_pkg/usr/share/applications
+          chmod 755 deb_pkg deb_pkg/DEBIAN deb_pkg/usr deb_pkg/usr/bin deb_pkg/usr/share deb_pkg/usr/share/applications
           install -m 755 dist/btw deb_pkg/usr/bin/btw
+          install -m 755 dist/btwLinuxGui deb_pkg/usr/bin/btwLinuxGui
+          cat > deb_pkg/usr/share/applications/btwLinuxGui.desktop <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=BTW Linux GUI
+          Comment=BTW Build System Graphical Interface
+          Exec=/usr/bin/btwLinuxGui
+          Terminal=false
+          Categories=Development;IDE;
+          EOF
+          chmod 644 deb_pkg/usr/share/applications/btwLinuxGui.desktop
           cat > deb_pkg/DEBIAN/control <<EOF
           Package: btw
           Version: ${DEB_VER}
@@ -57,8 +71,8 @@ jobs:
           Depends: libc6
           Recommends: gcc, nasm, gcc-mingw-w64-x86-64
           Maintainer: AlicjaPathl <noreply@github.com>
-          Description: BTW Build System CLI
-           Modular CLI tool for initializing, building (C/ASM/Python),
+          Description: BTW Build System CLI and GUI
+           Modular CLI and Desktop GUI tool for initializing, building (C/ASM/Python/OS),
            cross-compiling, running, and encrypting projects.
           EOF
           chmod 644 deb_pkg/DEBIAN/control
@@ -75,7 +89,7 @@ jobs:
       - name: Stage Linux artifacts
         run: |
           mkdir -p out_linux
-          cp dist/btw dist_deb/*.deb release/a.out release/a.exe out_linux/
+          cp dist/btw dist/btwLinuxGui dist_deb/*.deb release/a.out release/a.exe out_linux/
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -98,16 +112,25 @@ jobs:
         run: |
           python -m pip install --upgrade pip pyinstaller cryptography
 
-      - name: Build standalone btw.exe (Windows)
+      - name: Build standalone btw.exe & btwWindowsGui.exe (Windows)
         run: |
           pyinstaller --onefile --name btw btw.py
           ./dist/btw.exe --help
+          pyinstaller --onefile --windowed --name btwWindowsGui --hidden-import tkinter --hidden-import btw btwWindowsGui.py
+          ./dist/btwWindowsGui.exe --headless-check
+          ./dist/btwWindowsGui.exe --cli --help
+
+      - name: Stage Windows artifacts
+        shell: bash
+        run: |
+          mkdir -p out_windows
+          cp dist/btw.exe dist/btwWindowsGui.exe out_windows/
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-artifacts
-          path: dist/btw.exe
+          path: out_windows/
 
   release:
     needs: [build-linux, build-windows]
@@ -131,7 +154,9 @@ jobs:
         with:
           files: |
             artifacts/btw
+            artifacts/btwLinuxGui
             artifacts/btw.exe
+            artifacts/btwWindowsGui.exe
             artifacts/btw_*.deb
             artifacts/a.out
             artifacts/a.exe

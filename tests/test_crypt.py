@@ -207,6 +207,27 @@ btwFolder = false
         self.assertEqual(r_dec.returncode, 0, r_dec.stdout + r_dec.stderr)
         self.assertEqual((self.oRoot / "secret.txt").read_text(encoding="utf-8"), "cli-secret")
 
+    def test_crypt_wildcards(self):
+        (self.oRoot / "keys").mkdir()
+        (self.oRoot / "keys" / "a.key").write_text("k1", encoding="utf-8")
+        (self.oRoot / "keys" / "b.key").write_text("k2", encoding="utf-8")
+        (self.oRoot / "keys" / "keep.txt").write_text("plain", encoding="utf-8")
+
+        self._vWriteToml("""[crypt]
+files = ["keys/*.key"]
+btwFolder = false
+""")
+        oToml = BtwToml(str(self.oTomlPath))
+        self.assertEqual(fEncrypt(oToml, self.oLog, sProjectRoot=self.oRoot, sPassword="pw"), 0)
+        self.assertTrue((self.oRoot / "keys" / "a.key").read_bytes().startswith(_MAGIC))
+        self.assertTrue((self.oRoot / "keys" / "b.key").read_bytes().startswith(_MAGIC))
+        self.assertEqual((self.oRoot / "keys" / "keep.txt").read_text(encoding="utf-8"), "plain")
+
+        oTomlDec = BtwToml(str(self.oTomlPath))
+        self.assertEqual(fDecrypt(oTomlDec, self.oLog, sProjectRoot=self.oRoot, sPassword="pw"), 0)
+        self.assertEqual((self.oRoot / "keys" / "a.key").read_text(encoding="utf-8"), "k1")
+        self.assertEqual((self.oRoot / "keys" / "b.key").read_text(encoding="utf-8"), "k2")
+
 
 if __name__ == "__main__":
     unittest.main()

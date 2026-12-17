@@ -1,7 +1,9 @@
+import glob
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -22,15 +24,24 @@ def sHostArch():
     return sNormalizeArch(platform.machine() or "x86_64")
 
 
-def sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches):
-    """Resolve output binary filename for the given target OS and architecture."""
+def sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches, sFormat=None):
+    """Resolve output binary filename for the given target OS, architecture, and format."""
     bMultiArch = len(tAllArches) > 1
-    if sTargetOs == "windows":
-        sLower = sOut.lower()
-        if sLower.endswith(".exe") or sLower.endswith(".out"):
-            sStem = sOut[:-4]
-        else:
-            sStem = sOut
+    sLower = sOut.lower()
+    if sLower.endswith((".exe", ".out", ".dll")):
+        sStem = sOut[:-4]
+    elif sLower.endswith(".so"):
+        sStem = sOut[:-3]
+    else:
+        sStem = sOut
+
+    if sFormat in ("so", "dll"):
+        sExt = ".dll" if (sTargetOs == "windows" or sFormat == "dll") else ".so"
+        if bMultiArch:
+            return f"{sStem}-{sTargetArch}{sExt}"
+        return f"{sStem}{sExt}"
+
+    if sTargetOs == "windows" or sFormat == "exe":
         if bMultiArch:
             return f"{sStem}-{sTargetArch}.exe"
         return f"{sStem}.exe"
@@ -41,21 +52,25 @@ def sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches):
     return sOut
 
 
-def _dGetToolchain(sTargetOs, sTargetArch, sMode):
-    """Return compiler, linker, and assembler configuration for target (os, arch)."""
+def _dGetToolchain(sTargetOs, sTargetArch, sMode, sFormat=None):
+    """Return compiler, linker, and assembler configuration for target (os, arch, format)."""
     sCurOs = sHostOs()
     bRelease = sMode == "release"
+    bShared = sFormat in ("so", "dll")
 
     if sTargetOs == "linux":
         aBaseCFlags = ["-O2"] if bRelease else ["-g", "-O0"]
+        if bShared:
+            aBaseCFlags.append("-fPIC")
         aArchFlags = ["-m32"] if sTargetArch == "x86" else []
+        aLinkFlags = [*aArchFlags, *(["-shared"] if bShared else [])]
         sNasmFmt = "elf32" if sTargetArch == "x86" else "elf64"
         aNasmDebug = [] if bRelease else ["-g", "-F", "dwarf"]
         sGcc = "gcc" if sCurOs == "linux" else "x86_64-linux-gnu-gcc"
         return {
             "gcc": sGcc,
             "c_flags": [*aArchFlags, *aBaseCFlags],
-            "link_flags": aArchFlags,
+            "link_flags": aLinkFlags,
             "nasm_fmt": sNasmFmt,
             "nasm_flags": aNasmDebug,
         }
@@ -71,12 +86,13 @@ def _dGetToolchain(sTargetOs, sTargetArch, sMode):
         else:
             sGcc = "x86_64-w64-mingw32-gcc"
             aArchFlags = []
+        aLinkFlags = [*aArchFlags, *(["-shared"] if bShared else [])]
         sNasmFmt = "win32" if sTargetArch == "x86" else "win64"
         aNasmDebug = [] if bRelease else ["-g"]
         return {
             "gcc": sGcc,
             "c_flags": [*aArchFlags, *aBaseCFlags],
-            "link_flags": aArchFlags,
+            "link_flags": aLinkFlags,
             "nasm_fmt": sNasmFmt,
             "nasm_flags": aNasmDebug,
         }
@@ -135,11 +151,103 @@ def _oSafeObjPath(oTargetObjDir, sRelFile):
     return Path(str(oObjPath) + ".o")
 
 
+def _oSafeDepPath(oObjPath):
+    return oObjPath.with_suffix(".d")
+
+
+def _aParseDepFile(oDepPath):
+    """Parse a Makefile-style .d file (from gcc -MMD or nasm -MD) into dependency paths."""
+    if not oDepPath.is_file():
+        return []
+    try:
+        sText = oDepPath.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    sText = sText.replace("\r\n", "\n").replace("\\\n", " ")
+    sRuleLine = ""
+    for sLine in sText.splitlines():
+        sStrip = sLine.strip()
+        if not sStrip or sStrip.startswith("#"):
+            continue
+        sRuleLine = sStrip
+        break
+
+    if not sRuleLine:
+        return []
+
+    mSplit = re.split(r":(?:\s|$)", sRuleLine, maxsplit=1)
+    if len(mSplit) < 2:
+        return []
+    sDepsPart = mSplit[1]
+
+    aDeps = []
+    aCur = []
+    bEsc = False
+    for sCh in sDepsPart:
+        if bEsc:
+            aCur.append(sCh)
+            bEsc = False
+            continue
+        if sCh == "\\":
+            bEsc = True
+            continue
+        if sCh.isspace():
+            if aCur:
+                aDeps.append("".join(aCur))
+                aCur.clear()
+        else:
+            aCur.append(sCh)
+    if aCur:
+        aDeps.append("".join(aCur))
+
+    return list(dict.fromkeys(aDeps))
+
+
+def _dCollectFileDeps(oDepPath, oSrcPath):
+    """Hash all dependency files recorded in .d (falling back to source file if .d absent)."""
+    aDeps = _aParseDepFile(oDepPath)
+    if not aDeps:
+        sKey = oSrcPath.as_posix()
+        return {sKey: _sHashFile(oSrcPath)} if oSrcPath.is_file() else {}
+
+    dHashes = {}
+    for sDep in aDeps:
+        oDep = Path(sDep)
+        if oDep.is_file():
+            dHashes[oDep.as_posix()] = _sHashFile(oDep)
+    return dHashes
+
+
+def _bDepsUpToDate(dCachedDeps):
+    if not isinstance(dCachedDeps, dict) or not dCachedDeps:
+        return False
+    for sDepPath, sOldHash in dCachedDeps.items():
+        oDep = Path(sDepPath)
+        if not oDep.is_file() or _sHashFile(oDep) != sOldHash:
+            return False
+    return True
+
+
+def _sHashDepsDict(dDeps):
+    oHash = hashlib.sha256()
+    oHash.update(json.dumps(dDeps, sort_keys=True).encode("utf-8"))
+    return oHash.hexdigest()
+
+
 def _vCleanupStaleObjects(oTargetObjDir, setActiveObjPaths):
     if not oTargetObjDir.is_dir():
         return
-    for oItem in oTargetObjDir.rglob("*.o"):
-        if oItem.is_file() and oItem.resolve() not in setActiveObjPaths:
+    setActiveDepPaths = {_oSafeDepPath(oPath) for oPath in setActiveObjPaths}
+    for oItem in oTargetObjDir.rglob("*"):
+        if not oItem.is_file():
+            continue
+        if oItem.suffix == ".o" and oItem.resolve() not in setActiveObjPaths:
+            try:
+                oItem.unlink()
+            except OSError:
+                pass
+        elif oItem.suffix == ".d" and oItem.resolve() not in setActiveDepPaths:
             try:
                 oItem.unlink()
             except OSError:
@@ -167,6 +275,55 @@ def _tResolveTargets(oToml, bHostOnly):
     tOs = oToml.tOs or [sHostOs()]
     tArch = oToml.tArch or [sHostArch()]
     return [(sTargetOs, sTargetArch) for sTargetOs in tOs for sTargetArch in tArch]
+
+
+def _tResolveBuildFormats(oToml, bHostOnly):
+    """Return deduplicated list of (target_os, target_arch, out_format) tuples."""
+    bInferredShared = (
+        oToml.sBuildType == "shared"
+        or (oToml.sBuildType == "auto" and oToml.sOut.strip().lower().endswith((".so", ".dll")))
+    )
+
+    if bHostOnly or not oToml.tOutFormat:
+        tTargets = _tResolveTargets(oToml, bHostOnly)
+        if bInferredShared:
+            return [
+                (sOs, sArch, "dll" if sOs == "windows" else "so")
+                for sOs, sArch in tTargets
+            ]
+        return [
+            (sOs, sArch, "exe" if sOs == "windows" else "elf")
+            for sOs, sArch in tTargets
+        ]
+
+    tArches = (oToml.tArch or [sHostArch()]) if oToml.bCrossCompile else [sHostArch()]
+    tOsList = oToml.tOs if (oToml.bCrossCompile and oToml.tOs) else [sHostOs()]
+    aResult = []
+    for sFmt in oToml.tOutFormat:
+        if sFmt == "elf":
+            if "linux" in tOsList or not oToml.tOs:
+                for sArch in tArches:
+                    aResult.append(("linux", sArch, "elf"))
+        elif sFmt == "exe":
+            if "windows" in tOsList or not oToml.tOs:
+                for sArch in tArches:
+                    aResult.append(("windows", sArch, "exe"))
+        elif sFmt == "so":
+            if "linux" in tOsList or not oToml.tOs:
+                for sArch in tArches:
+                    aResult.append(("linux", sArch, "so"))
+        elif sFmt == "dll":
+            if "windows" in tOsList or not oToml.tOs:
+                for sArch in tArches:
+                    aResult.append(("windows", sArch, "dll"))
+        elif sFmt == "shared":
+            for sOs in tOsList:
+                for sArch in tArches:
+                    aResult.append((sOs, sArch, "dll" if sOs == "windows" else "so"))
+
+    return list(dict.fromkeys(aResult)) or [
+        (sHostOs(), sHostArch(), "dll" if sHostOs() == "windows" else "exe")
+    ]
 
 
 def _iRunCompileTask(aCmd, sMode, sTargetPrefix, oLog, bCaptureOutput):
@@ -249,7 +406,64 @@ def _sHashPyFiles(aPyPaths, sMode, sCompiler, tPyFlags, sOutName):
     return oHash.hexdigest()
 
 
-def _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath):
+def aExpandBuildFiles(oWorkDir, tPatterns, oLog):
+    """Expand wildcard patterns (e.g. *.c, **/*.c) in [build].files relative to workDir."""
+    aResolved = []
+    for sRawPattern in tPatterns:
+        sPattern = sRawPattern.strip()
+        if not sPattern:
+            oLog.fError("empty file entry in [build].files")
+            return None
+
+        if glob.has_magic(sPattern):
+            if Path(sPattern).is_absolute():
+                oLog.fError("absolute wildcard path not allowed in [build].files: %s", sPattern)
+                return None
+            if not oWorkDir.is_dir():
+                oLog.fError("workDir does not exist: %s", oWorkDir)
+                return None
+            aMatches = sorted(
+                oItem
+                for oItem in oWorkDir.glob(sPattern)
+                if not oItem.is_symlink() and oItem.is_file()
+            )
+            if not aMatches:
+                oLog.fError("wildcard pattern matched no files: %s", oWorkDir / sPattern)
+                return None
+            for oMatch in aMatches:
+                aResolved.append(oMatch.relative_to(oWorkDir).as_posix())
+        else:
+            aResolved.append(sPattern)
+
+    return list(dict.fromkeys(aResolved))
+
+
+def aExpandIncludeDirs(tRawIncludes, oLog):
+    """Expand optional wildcards in [build].include directories."""
+    aResolved = []
+    for sRaw in tRawIncludes:
+        sPattern = sRaw.strip()
+        if not sPattern:
+            continue
+        if glob.has_magic(sPattern):
+            if Path(sPattern).is_absolute():
+                oLog.fError("absolute wildcard path not allowed in [build].include: %s", sPattern)
+                return None
+            aMatches = sorted(
+                oItem
+                for oItem in Path(".").glob(sPattern)
+                if not oItem.is_symlink() and oItem.is_dir()
+            )
+            if not aMatches:
+                oLog.fError("include wildcard pattern matched no directories: %s", sPattern)
+                return None
+            aResolved.extend(aMatches)
+        else:
+            aResolved.append(Path(sPattern))
+    return aResolved
+
+
+def _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath, tBuildFiles=None):
     """Build Python project into standalone ELF (Linux) and/or EXE (Windows)."""
     sOut = oToml.sOut.strip()
     if not sOut:
@@ -257,9 +471,10 @@ def _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath
         return 1
 
     oWorkDir = Path(oToml.sWorkDir) if oToml.sWorkDir else Path(".")
+    tSourceFiles = tBuildFiles if tBuildFiles is not None else oToml.tBuildFiles
     aPyPaths = []
-    if oToml.tBuildFiles:
-        for sRelFile in dict.fromkeys(oToml.tBuildFiles):
+    if tSourceFiles:
+        for sRelFile in dict.fromkeys(tSourceFiles):
             oSrcPath = oWorkDir / sRelFile
             if not oSrcPath.is_file():
                 oLog.fError("source file not found: %s", oSrcPath)
@@ -398,23 +613,47 @@ def _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath
     return 0
 
 
-def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oVenvPath=None):
+def sComputeArtifactCacheKey(sTargetPrefix, sMode, sSrcKey, sSrcHash, sDepsHash, sFlagsHash):
+    """Compute a deterministic cache key for a compiled object artifact."""
+    oHash = hashlib.sha256()
+    oHash.update(
+        json.dumps(
+            {
+                "target": sTargetPrefix,
+                "mode": sMode,
+                "src": sSrcKey,
+                "hash": sSrcHash,
+                "deps": sDepsHash,
+                "flags": sFlagsHash,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    )
+    return oHash.hexdigest()
+
+
+def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oVenvPath=None, oCacheDir=None):
     """Compile C/ASM or Python sources incrementally into .btw/oFiles and link to build/ or release/."""
     if not oToml.bLoad():
         oLog.fError("toml loading failed")
         return 1
 
-    aExts = {Path(sItem).suffix.lower() for sItem in oToml.tBuildFiles}
+    oWorkDir = Path(oToml.sWorkDir) if oToml.sWorkDir else Path(".")
+    tExpandedFiles = aExpandBuildFiles(oWorkDir, oToml.tBuildFiles, oLog) if oToml.tBuildFiles else []
+    if tExpandedFiles is None:
+        return 1
+
+    aExts = {Path(sItem).suffix.lower() for sItem in tExpandedFiles}
     if ".py" in aExts:
         if len(aExts) > 1:
             oLog.fError("cannot mix .py with .c/.asm in [build].files")
             return 1
-        return _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath)
+        return _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath, tBuildFiles=tExpandedFiles)
 
-    if not oToml.tBuildFiles and oToml.bUsePy and not oToml.bUseC and not oToml.bUseAsm:
-        return _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath)
+    if not tExpandedFiles and oToml.bUsePy and not oToml.bUseC and not oToml.bUseAsm:
+        return _fBuildPython(oToml, oObjDir, oHashesFile, oLog, sMode, bHostOnly, oVenvPath, tBuildFiles=tExpandedFiles)
 
-    if not oToml.tBuildFiles:
+    if not tExpandedFiles:
         oLog.fError("no files defined in [build].files")
         return 1
 
@@ -423,34 +662,36 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
         oLog.fError("missing [build].out in btw.toml")
         return 1
 
-    oWorkDir = Path(oToml.sWorkDir) if oToml.sWorkDir else Path(".")
     oOutDir = Path("release" if sMode == "release" else "build")
-    tIncludeDirs = [Path(sInc) for sInc in oToml.tInclude]
+    tIncludeDirs = aExpandIncludeDirs(oToml.tInclude, oLog)
+    if tIncludeDirs is None:
+        return 1
 
     oObjDir = Path(oObjDir)
+    oCacheDir = Path(oCacheDir) if oCacheDir is not None else (oObjDir.parent / "cache")
     oHashesFile = Path(oHashesFile)
     oObjDir.mkdir(parents=True, exist_ok=True)
     oOutDir.mkdir(parents=True, exist_ok=True)
 
-    tTargets = _tResolveTargets(oToml, bHostOnly)
-    tAllArches = list(dict.fromkeys(sArch for _, sArch in tTargets))
+    tTargets = _tResolveBuildFormats(oToml, bHostOnly)
+    tAllArches = list(dict.fromkeys(sArch for _, sArch, _ in tTargets))
 
-    sIncludeHash = _sHashIncludeDirs(tIncludeDirs)
     sFlagsHash = _sHashFlags(oToml.tCFlags, oToml.tLdFlags, tIncludeDirs)
     dAllHashes = _dLoadHashes(oHashesFile)
-    tUniqueFiles = list(dict.fromkeys(oToml.tBuildFiles))
+    tUniqueFiles = tExpandedFiles
 
-    for sTargetOs, sTargetArch in tTargets:
-        dToolchain = _dGetToolchain(sTargetOs, sTargetArch, sMode)
+    for sTargetOs, sTargetArch, sOutFormat in tTargets:
+        dToolchain = _dGetToolchain(sTargetOs, sTargetArch, sMode, sOutFormat)
         if dToolchain is None:
             oLog.fError("unsupported target: %s/%s", sTargetOs, sTargetArch)
             return 1
 
-        sTargetPrefix = f"{sTargetOs}-{sTargetArch}"
+        bShared = sOutFormat in ("so", "dll")
+        sTargetPrefix = f"{sTargetOs}-{sTargetArch}{'-shared' if bShared else ''}"
         oTargetObjDir = oObjDir / sTargetPrefix
         oTargetObjDir.mkdir(parents=True, exist_ok=True)
 
-        sOutName = sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches)
+        sOutName = sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches, sFormat=sOutFormat)
         oOutBinary = oOutDir / sOutName
 
         aObjFiles = []
@@ -469,6 +710,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                 return 1
 
             oObjPath = _oSafeObjPath(oTargetObjDir, sRelFile)
+            oDepPath = _oSafeDepPath(oObjPath)
             oObjPath.parent.mkdir(parents=True, exist_ok=True)
             aObjFiles.append(str(oObjPath))
             setActiveObjPaths.add(oObjPath.resolve())
@@ -476,12 +718,16 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
             sSrcKey = f"{sTargetPrefix}:{oSrcPath.as_posix()}"
             sSrcHash = _sHashFile(oSrcPath)
             dCached = dAllHashes.get(sSrcKey, {})
+            bHasValidDeps = (
+                isinstance(dCached, dict)
+                and _bDepsUpToDate(dCached.get("deps"))
+            )
             bUpToDate = (
                 oObjPath.exists()
-                and isinstance(dCached, dict)
+                and oDepPath.exists()
+                and bHasValidDeps
                 and dCached.get("hash") == sSrcHash
                 and dCached.get("mode") == sMode
-                and dCached.get("include_hash") == sIncludeHash
                 and dCached.get("flags_hash") == sFlagsHash
             )
 
@@ -490,13 +736,57 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                 dTargetNewHashes[sSrcKey] = dCached
                 continue
 
+            # Check content-addressable cache in .btw/cache/ if deps are known and unchanged
+            sKnownDepsHash = None
+            dKnownDeps = None
+            if bHasValidDeps and dCached.get("hash") == sSrcHash:
+                dKnownDeps = dCached["deps"]
+                sKnownDepsHash = dCached.get("deps_hash") or _sHashDepsDict(dKnownDeps)
+            elif oDepPath.is_file():
+                dKnownDeps = _dCollectFileDeps(oDepPath, oSrcPath)
+                sKnownDepsHash = _sHashDepsDict(dKnownDeps)
+
+            if sKnownDepsHash is not None:
+                sArtifactKey = sComputeArtifactCacheKey(
+                    sTargetPrefix,
+                    sMode,
+                    sSrcKey,
+                    sSrcHash,
+                    sKnownDepsHash,
+                    sFlagsHash,
+                )
+                oCachedObj = oCacheDir / f"{sArtifactKey}.o"
+                oCachedDep = oCacheDir / f"{sArtifactKey}.d"
+                if oCachedObj.is_file() and oCachedDep.is_file():
+                    shutil.copy2(oCachedObj, oObjPath)
+                    shutil.copy2(oCachedDep, oDepPath)
+                    oLog.fDebug("restored from cache [%s]: %s", sTargetPrefix, oSrcPath.as_posix())
+                    bAnyRecompiled = True
+                    dTargetNewHashes[sSrcKey] = {
+                        "hash": sSrcHash,
+                        "mode": sMode,
+                        "flags_hash": sFlagsHash,
+                        "deps": dKnownDeps,
+                        "deps_hash": sKnownDepsHash,
+                    }
+                    continue
+
             sExt = oSrcPath.suffix.lower()
             if sExt == ".c":
                 sGcc = dToolchain["gcc"]
                 if shutil.which(sGcc) is None:
                     oLog.fError("%s not found in PATH", sGcc)
                     return 1
-                aCmd = [sGcc, "-c", *dToolchain["c_flags"], *oToml.tCFlags]
+                aCmd = [
+                    sGcc,
+                    "-c",
+                    *dToolchain["c_flags"],
+                    *oToml.tCFlags,
+                    "-MMD",
+                    "-MP",
+                    "-MF",
+                    str(oDepPath),
+                ]
                 for oIncludeDir in tIncludeDirs:
                     if oIncludeDir.is_dir():
                         aCmd.extend(["-I", str(oIncludeDir)])
@@ -505,7 +795,14 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                 if shutil.which("nasm") is None:
                     oLog.fError("nasm not found in PATH (install nasm)")
                     return 1
-                aCmd = ["nasm", "-f", dToolchain["nasm_fmt"], *dToolchain["nasm_flags"]]
+                aCmd = [
+                    "nasm",
+                    "-f",
+                    dToolchain["nasm_fmt"],
+                    *dToolchain["nasm_flags"],
+                    "-MD",
+                    str(oDepPath),
+                ]
                 for oIncludeDir in tIncludeDirs:
                     if oIncludeDir.is_dir():
                         sIncDir = str(oIncludeDir).rstrip("/") + "/"
@@ -515,7 +812,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                 oLog.fError("unsupported source extension: %s", oSrcPath)
                 return 1
 
-            aCompileTasks.append((sSrcKey, sSrcHash, aCmd))
+            aCompileTasks.append((sSrcKey, sSrcHash, oSrcPath, oObjPath, oDepPath, aCmd))
 
         if aCompileTasks:
             iWorkers = min(oToml.iJobsCount, len(aCompileTasks))
@@ -536,11 +833,11 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                             sTargetPrefix,
                             oLog,
                             True,
-                        ): (sSrcKey, sSrcHash)
-                        for sSrcKey, sSrcHash, aCmd in aCompileTasks
+                        ): (sSrcKey, sSrcHash, oSrcPath, oObjPath, oDepPath)
+                        for sSrcKey, sSrcHash, oSrcPath, oObjPath, oDepPath, aCmd in aCompileTasks
                     }
                     for oFuture in as_completed(dFutures):
-                        sSrcKey, sSrcHash = dFutures[oFuture]
+                        sSrcKey, sSrcHash, oSrcPath, oObjPath, oDepPath = dFutures[oFuture]
                         iRet = oFuture.result()
                         if iRet != 0:
                             dAllHashes.pop(sSrcKey, None)
@@ -548,11 +845,26 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                                 iFirstFailure = iRet
                         else:
                             bAnyRecompiled = True
+                            dFileDeps = _dCollectFileDeps(oDepPath, oSrcPath)
+                            sDepsHash = _sHashDepsDict(dFileDeps)
+                            if oCacheDir.is_dir() and oObjPath.is_file():
+                                sArtifactKey = sComputeArtifactCacheKey(
+                                    sTargetPrefix,
+                                    sMode,
+                                    sSrcKey,
+                                    sSrcHash,
+                                    sDepsHash,
+                                    sFlagsHash,
+                                )
+                                shutil.copy2(oObjPath, oCacheDir / f"{sArtifactKey}.o")
+                                if oDepPath.is_file():
+                                    shutil.copy2(oDepPath, oCacheDir / f"{sArtifactKey}.d")
                             dTargetNewHashes[sSrcKey] = {
                                 "hash": sSrcHash,
                                 "mode": sMode,
-                                "include_hash": sIncludeHash,
                                 "flags_hash": sFlagsHash,
+                                "deps": dFileDeps,
+                                "deps_hash": sDepsHash,
                             }
 
                 if iFirstFailure != 0:
@@ -560,7 +872,7 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                     _vSaveHashes(oHashesFile, dAllHashes)
                     return iFirstFailure
             else:
-                for sSrcKey, sSrcHash, aCmd in aCompileTasks:
+                for sSrcKey, sSrcHash, oSrcPath, oObjPath, oDepPath, aCmd in aCompileTasks:
                     iRet = _iRunCompileTask(aCmd, sMode, sTargetPrefix, oLog, False)
                     if iRet != 0:
                         dAllHashes.pop(sSrcKey, None)
@@ -568,11 +880,26 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                         _vSaveHashes(oHashesFile, dAllHashes)
                         return iRet
                     bAnyRecompiled = True
+                    dFileDeps = _dCollectFileDeps(oDepPath, oSrcPath)
+                    sDepsHash = _sHashDepsDict(dFileDeps)
+                    if oCacheDir.is_dir() and oObjPath.is_file():
+                        sArtifactKey = sComputeArtifactCacheKey(
+                            sTargetPrefix,
+                            sMode,
+                            sSrcKey,
+                            sSrcHash,
+                            sDepsHash,
+                            sFlagsHash,
+                        )
+                        shutil.copy2(oObjPath, oCacheDir / f"{sArtifactKey}.o")
+                        if oDepPath.is_file():
+                            shutil.copy2(oDepPath, oCacheDir / f"{sArtifactKey}.d")
                     dTargetNewHashes[sSrcKey] = {
                         "hash": sSrcHash,
                         "mode": sMode,
-                        "include_hash": sIncludeHash,
                         "flags_hash": sFlagsHash,
+                        "deps": dFileDeps,
+                        "deps_hash": sDepsHash,
                     }
 
         _vCleanupStaleObjects(oTargetObjDir, setActiveObjPaths)

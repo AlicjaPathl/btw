@@ -1,11 +1,12 @@
 import subprocess
 from pathlib import Path
-from btwSrc.build_cmd import fBuild, sHostArch, sHostOs, sResolveOutputName
+from btwSrc.build_cmd import _tResolveBuildFormats, fBuild, sHostArch, sHostOs, sResolveOutputName
+from btwSrc.os_cmd import fRunOsVm
 from btwSrc.venv_utils import oGetVenvPython
 
 
-def fRun(oToml, oVenvPath, oObjDir, oHashesFile, oLog):
-    """Run Python script in .btw/venv or build & execute C/ASM target."""
+def fRun(oToml, oVenvPath, oObjDir, oHashesFile, oLog, oCacheDir=None, oOsStageDir=None):
+    """Run Python script in .btw/venv, build & execute C/ASM target, or boot OS image in QEMU."""
     if not oToml.bLoad():
         oLog.fError("toml loading failed")
         return 1
@@ -13,6 +14,19 @@ def fRun(oToml, oVenvPath, oObjDir, oHashesFile, oLog):
     sRun = oToml.sRun.strip()
     sRunLower = sRun.lower()
     tFlags = oToml.tFlags
+
+    if sRunLower in ("os", "qemu") or (oToml.bHasOs and not sRun and not oToml.sFile.strip()):
+        oStage = oOsStageDir if oOsStageDir is not None else (Path(oObjDir).parent / "osStage")
+        return fRunOsVm(
+            oToml,
+            oObjDir,
+            oHashesFile,
+            oCacheDir,
+            oStage,
+            oVenvPath,
+            oLog,
+            fBuild,
+        )
 
     if sRunLower in ("py", "python"):
         sFile = oToml.sFile.strip()
@@ -46,7 +60,12 @@ def fRun(oToml, oVenvPath, oObjDir, oHashesFile, oLog):
 
         sCurOs = sHostOs()
         sCurArch = sHostArch()
-        sExeName = sResolveOutputName(sRawExe, sCurOs, sCurArch, [sCurArch])
+        aHostFormats = _tResolveBuildFormats(oToml, bHostOnly=True)
+        sHostFmt = aHostFormats[0][2] if aHostFormats else ("exe" if sCurOs == "windows" else "elf")
+        if sHostFmt in ("so", "dll"):
+            oLog.fError("cannot execute shared library directly (%s)", sHostFmt)
+            return 1
+        sExeName = sResolveOutputName(sRawExe, sCurOs, sCurArch, [sCurArch], sFormat=sHostFmt)
         oExePath = Path("build") / sExeName
         if not oExePath.exists():
             oLog.fError("executable not found: %s", oExePath)
