@@ -90,7 +90,22 @@ def fCache(oToml, oObjDir, oCacheDir, oHashesFile, oLog, sMode="build"):
         tIncludeDirs = aExpandIncludeDirs(oToml.tInclude, oLog)
         if tIncludeDirs is None:
             return 1
-        sFlagsHash = _sHashFlags(oToml.tCFlags, oToml.tLdFlags, tIncludeDirs)
+        sLinkerScript = oToml.sLinkerScript or oToml.sOsLinkerScript
+        if oToml.bHasOs and not sLinkerScript and "-T" not in oToml.tLdFlags and Path("linker.ld").is_file():
+            sLinkerScript = "linker.ld"
+        bUefiTarget = oToml.bHasOs and (
+            oToml.sOsBootloader == "uefi" or oToml.sOut.strip().lower().endswith(".efi")
+        )
+        sFlagsHash = _sHashFlags(
+            oToml.tCFlags,
+            oToml.tLdFlags,
+            tIncludeDirs,
+            sLinkerScript=sLinkerScript,
+            bOsFreestanding=oToml.bHasOs and oToml.bOsFreestanding,
+            bOsDisableSimd=oToml.bOsDisableSimd if oToml.bHasOs else True,
+            sOsCodeModel=oToml.sOsCodeModel if oToml.bHasOs else "",
+            bUefiTarget=bUefiTarget,
+        )
         tUniqueFiles = tExpandedFiles
 
         tBuildTargets = _tResolveBuildFormats(oToml, bHostOnly=False)

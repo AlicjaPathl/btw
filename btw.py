@@ -8,8 +8,9 @@ from btwSrc.crypt_cmd import fDecrypt, fEncrypt
 from btwSrc.debug import BtwLogger
 from btwSrc.init_cmd import fInit
 from btwSrc.install_cmd import fInstallBuild, fInstallPip
-from btwSrc.os_cmd import fBuildOsImages
+from btwSrc.os_cmd import fBuildOsImages, fOsCommand
 from btwSrc.run_cmd import fRun
+from btwSrc.service_cmd import fAddSystemd, fServiceCommand
 from btwSrc.toml_parse import BtwToml
 
 
@@ -28,6 +29,9 @@ class Btw:
         self.sCommand = self.oParserArgs.sGetCommand()
         self.tInstallPip = self.oParserArgs.tGetInstallPip()
         self.bInstallBuild = self.oParserArgs.bGetInstallBuild()
+        self.sAddSystemd = self.oParserArgs.sGetAddSystemd()
+        self.tServiceArgs = self.oParserArgs.tGetServiceArgs()
+        self.tOsArgs = self.oParserArgs.tGetOsArgs()
         self.oToml = BtwToml(self.sConfigFile)
 
     def _vApplyConfigDebug(self):
@@ -49,6 +53,16 @@ class Btw:
                 self.oHashesFile,
                 self.oLog,
                 oVenvPath=self.oVenvPath,
+            )
+            if iCode != 0:
+                sys.exit(iCode)
+
+        if self.sAddSystemd is not None:
+            iCode = fAddSystemd(
+                self.sAddSystemd,
+                self.oToml,
+                self.oVenvPath,
+                self.oLog,
             )
             if iCode != 0:
                 sys.exit(iCode)
@@ -138,6 +152,25 @@ class Btw:
                 sys.exit(iCode)
         elif self.sCommand == "decrypt":
             iCode = fDecrypt(self.oToml, self.oLog)
+            if iCode != 0:
+                sys.exit(iCode)
+        elif self.sCommand == "service":
+            iCode = fServiceCommand(self.tServiceArgs, self.oToml, self.oLog)
+            if iCode != 0:
+                sys.exit(iCode)
+        elif self.sCommand == "os":
+            iCode = fOsCommand(
+                self.tOsArgs,
+                self.sConfigDir,
+                self.oObjDir,
+                self.oHashesFile,
+                self.oCacheDir,
+                self.oOsStageDir,
+                self.oVenvPath,
+                self.oToml,
+                self.oLog,
+                fBuild,
+            )
             if iCode != 0:
                 sys.exit(iCode)
 

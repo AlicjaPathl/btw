@@ -75,7 +75,7 @@ def iRunTkGui(oController, sStartDir, sAppTitle="btwWindowsGui"):
             )
 
         dFormVars["name"].set(dInfo["name"] if dInfo["valid"] else "name")
-        dFormVars["version"].set(dInfo["version"] if dInfo["valid"] else "0.0.2")
+        dFormVars["version"].set(dInfo["version"] if dInfo["valid"] else "0.0.4")
         dFormVars["langs"].set(", ".join(dInfo["langs"]))
         dFormVars["run"].set(dInfo["run"])
         dFormVars["file"].set(dInfo["file"])
@@ -240,7 +240,7 @@ def iRunTkGui(oController, sStartDir, sAppTitle="btwWindowsGui"):
             return
         dFields = {
             "name": dFormVars["name"].get().strip() or "name",
-            "version": dFormVars["version"].get().strip() or "0.0.2",
+            "version": dFormVars["version"].get().strip() or "0.0.4",
             "langs": aSplitCsv(dFormVars["langs"].get()),
             "debug": bool(oDebugVar.get()),
             "run": dFormVars["run"].get().strip(),

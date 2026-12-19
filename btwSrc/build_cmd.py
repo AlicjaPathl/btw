@@ -28,6 +28,16 @@ def sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches, sFormat=None):
     """Resolve output binary filename for the given target OS, architecture, and format."""
     bMultiArch = len(tAllArches) > 1
     sLower = sOut.lower()
+    if sFormat == "efi" or sLower.endswith(".efi"):
+        if not bMultiArch and sLower.endswith(".efi"):
+            return sOut
+        oOut = Path(sOut)
+        sBase = oOut.stem if sLower.endswith(".efi") else sOut
+        sExt = oOut.suffix if sLower.endswith(".efi") else ".efi"
+        if bMultiArch:
+            return f"{sBase}-{sTargetArch}{sExt}"
+        return f"{sBase}.efi"
+
     if sLower.endswith((".exe", ".out", ".dll")):
         sStem = sOut[:-4]
     elif sLower.endswith(".so"):
@@ -52,27 +62,88 @@ def sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches, sFormat=None):
     return sOut
 
 
-def _dGetToolchain(sTargetOs, sTargetArch, sMode, sFormat=None):
+def _dGetToolchain(
+    sTargetOs,
+    sTargetArch,
+    sMode,
+    sFormat=None,
+    bOsFreestanding=False,
+    bOsDisableSimd=True,
+    sOsCodeModel="",
+    bUefiTarget=False,
+):
     """Return compiler, linker, and assembler configuration for target (os, arch, format)."""
     sCurOs = sHostOs()
+    sCurArch = sHostArch()
     bRelease = sMode == "release"
     bShared = sFormat in ("so", "dll")
+
+    if bUefiTarget:
+        aUefiCFlags = [
+            "-O2" if bRelease else "-g",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-fshort-wchar",
+        ]
+        if not bRelease:
+            aUefiCFlags.append("-O0")
+        if sTargetArch == "x86_64":
+            aUefiCFlags.append("-mno-red-zone")
+            if bOsDisableSimd:
+                aUefiCFlags.extend(["-mno-mmx", "-mno-sse", "-mno-sse2"])
+            if sOsCodeModel:
+                aUefiCFlags.append(f"-mcmodel={sOsCodeModel}")
+        if sCurOs == "windows":
+            sGcc = "gcc"
+            if sTargetArch == "x86":
+                aUefiCFlags.insert(0, "-m32")
+        elif sTargetArch == "x86":
+            sGcc = "i686-w64-mingw32-gcc"
+        else:
+            sGcc = "x86_64-w64-mingw32-gcc"
+        sNasmFmt = "win32" if sTargetArch == "x86" else "win64"
+        aNasmDebug = [] if bRelease else ["-g"]
+        return {
+            "gcc": sGcc,
+            "c_flags": aUefiCFlags,
+            "link_flags": ["-nostdlib", "-Wl,--subsystem,10", "-e", "efi_main"],
+            "ld_emul": "",
+            "nasm_fmt": sNasmFmt,
+            "nasm_flags": aNasmDebug,
+            "is_uefi": True,
+        }
 
     if sTargetOs == "linux":
         aBaseCFlags = ["-O2"] if bRelease else ["-g", "-O0"]
         if bShared:
             aBaseCFlags.append("-fPIC")
+        if bOsFreestanding:
+            aBaseCFlags.extend(["-ffreestanding", "-fno-stack-protector", "-fno-pie"])
+            if sTargetArch == "x86_64":
+                aBaseCFlags.append("-mno-red-zone")
+                if bOsDisableSimd:
+                    aBaseCFlags.extend(["-mno-mmx", "-mno-sse", "-mno-sse2"])
+                if sOsCodeModel:
+                    aBaseCFlags.append(f"-mcmodel={sOsCodeModel}")
         aArchFlags = ["-m32"] if sTargetArch == "x86" else []
         aLinkFlags = [*aArchFlags, *(["-shared"] if bShared else [])]
         sNasmFmt = "elf32" if sTargetArch == "x86" else "elf64"
         aNasmDebug = [] if bRelease else ["-g", "-F", "dwarf"]
-        sGcc = "gcc" if sCurOs == "linux" else "x86_64-linux-gnu-gcc"
+        if sTargetArch == "arm64" and sCurArch != "arm64":
+            sGcc = "aarch64-linux-gnu-gcc"
+        else:
+            sGcc = "gcc" if sCurOs == "linux" else "x86_64-linux-gnu-gcc"
+        sLdEmul = {"x86": "elf_i386", "x86_64": "elf_x86_64", "arm64": "aarch64linux"}.get(
+            sTargetArch, "elf_x86_64"
+        )
         return {
             "gcc": sGcc,
             "c_flags": [*aArchFlags, *aBaseCFlags],
             "link_flags": aLinkFlags,
+            "ld_emul": sLdEmul,
             "nasm_fmt": sNasmFmt,
             "nasm_flags": aNasmDebug,
+            "is_uefi": False,
         }
 
     if sTargetOs == "windows":
@@ -133,9 +204,33 @@ def _sHashIncludeDirs(tIncludeDirs):
     return oHash.hexdigest()
 
 
-def _sHashFlags(tCFlags, tLdFlags, tIncludeDirs):
+def _sHashFlags(
+    tCFlags,
+    tLdFlags,
+    tIncludeDirs,
+    sLinkerScript="",
+    bOsFreestanding=False,
+    bOsDisableSimd=True,
+    sOsCodeModel="",
+    bUefiTarget=False,
+):
     oHash = hashlib.sha256()
-    oHash.update(json.dumps({"c": tCFlags, "ld": tLdFlags, "inc": [p.as_posix() for p in tIncludeDirs]}).encode("utf-8"))
+    sLinkerHash = _sHashFile(Path(sLinkerScript)) if sLinkerScript and Path(sLinkerScript).is_file() else ""
+    oHash.update(
+        json.dumps(
+            {
+                "c": tCFlags,
+                "ld": tLdFlags,
+                "inc": [p.as_posix() for p in tIncludeDirs],
+                "ls": sLinkerScript,
+                "lsh": sLinkerHash,
+                "fs": bOsFreestanding,
+                "simd": bOsDisableSimd,
+                "cm": sOsCodeModel,
+                "uefi": bUefiTarget,
+            }
+        ).encode("utf-8")
+    )
     return oHash.hexdigest()
 
 
@@ -279,6 +374,12 @@ def _tResolveTargets(oToml, bHostOnly):
 
 def _tResolveBuildFormats(oToml, bHostOnly):
     """Return deduplicated list of (target_os, target_arch, out_format) tuples."""
+    bUefiOut = oToml.bHasOs and (
+        oToml.sOsBootloader == "uefi" or oToml.sOut.strip().lower().endswith(".efi")
+    )
+    if oToml.bHasOs and not oToml.tOutFormat and (bHostOnly or not oToml.bCrossCompile):
+        return [("linux", oToml.sOsArch or sHostArch(), "efi" if bUefiOut else "elf")]
+
     bInferredShared = (
         oToml.sBuildType == "shared"
         or (oToml.sBuildType == "auto" and oToml.sOut.strip().lower().endswith((".so", ".dll")))
@@ -676,12 +777,38 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
     tTargets = _tResolveBuildFormats(oToml, bHostOnly)
     tAllArches = list(dict.fromkeys(sArch for _, sArch, _ in tTargets))
 
-    sFlagsHash = _sHashFlags(oToml.tCFlags, oToml.tLdFlags, tIncludeDirs)
+    sLinkerScript = oToml.sLinkerScript or oToml.sOsLinkerScript
+    if oToml.bHasOs and not sLinkerScript and "-T" not in oToml.tLdFlags and Path("linker.ld").is_file():
+        sLinkerScript = "linker.ld"
+
+    bUefiTarget = oToml.bHasOs and (
+        oToml.sOsBootloader == "uefi" or sOut.lower().endswith(".efi")
+    )
+    sFlagsHash = _sHashFlags(
+        oToml.tCFlags,
+        oToml.tLdFlags,
+        tIncludeDirs,
+        sLinkerScript=sLinkerScript,
+        bOsFreestanding=oToml.bHasOs and oToml.bOsFreestanding,
+        bOsDisableSimd=oToml.bOsDisableSimd if oToml.bHasOs else True,
+        sOsCodeModel=oToml.sOsCodeModel if oToml.bHasOs else "",
+        bUefiTarget=bUefiTarget,
+    )
     dAllHashes = _dLoadHashes(oHashesFile)
     tUniqueFiles = tExpandedFiles
 
     for sTargetOs, sTargetArch, sOutFormat in tTargets:
-        dToolchain = _dGetToolchain(sTargetOs, sTargetArch, sMode, sOutFormat)
+        bFreestanding = oToml.bHasOs and oToml.bOsFreestanding
+        dToolchain = _dGetToolchain(
+            sTargetOs,
+            sTargetArch,
+            sMode,
+            sOutFormat,
+            bOsFreestanding=bFreestanding,
+            bOsDisableSimd=oToml.bOsDisableSimd if oToml.bHasOs else True,
+            sOsCodeModel=oToml.sOsCodeModel if oToml.bHasOs else "",
+            bUefiTarget=bUefiTarget,
+        )
         if dToolchain is None:
             oLog.fError("unsupported target: %s/%s", sTargetOs, sTargetArch)
             return 1
@@ -693,6 +820,18 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
 
         sOutName = sResolveOutputName(sOut, sTargetOs, sTargetArch, tAllArches, sFormat=sOutFormat)
         oOutBinary = oOutDir / sOutName
+
+        # Check if OS raw boot-sector / flat asm binary mode applies
+        bDirectFlatBin = False
+        if (
+            oToml.bHasOs
+            and (oToml.sOsBootloader == "raw" or sOutName.lower().endswith(".bin"))
+            and len(tUniqueFiles) == 1
+            and Path(tUniqueFiles[0]).suffix.lower() == ".asm"
+        ):
+            sPeekAsm = (oWorkDir / tUniqueFiles[0]).read_text(encoding="utf-8", errors="replace")
+            if re.search(r"^\s*(?:org\b|bits\s+(?:16|32)\b|\[bits\s+(?:16|32)\])", sPeekAsm, re.IGNORECASE | re.MULTILINE):
+                bDirectFlatBin = True
 
         aObjFiles = []
         setActiveObjPaths = set()
@@ -722,9 +861,10 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                 isinstance(dCached, dict)
                 and _bDepsUpToDate(dCached.get("deps"))
             )
+            bOutExists = oOutBinary.exists() if bDirectFlatBin else oObjPath.exists()
             bUpToDate = (
-                oObjPath.exists()
-                and oDepPath.exists()
+                bOutExists
+                and (bDirectFlatBin or oDepPath.exists())
                 and bHasValidDeps
                 and dCached.get("hash") == sSrcHash
                 and dCached.get("mode") == sMode
@@ -795,19 +935,26 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                 if shutil.which("nasm") is None:
                     oLog.fError("nasm not found in PATH (install nasm)")
                     return 1
-                aCmd = [
-                    "nasm",
-                    "-f",
-                    dToolchain["nasm_fmt"],
-                    *dToolchain["nasm_flags"],
-                    "-MD",
-                    str(oDepPath),
-                ]
-                for oIncludeDir in tIncludeDirs:
-                    if oIncludeDir.is_dir():
-                        sIncDir = str(oIncludeDir).rstrip("/") + "/"
-                        aCmd.extend(["-I", sIncDir])
-                aCmd.extend([str(oSrcPath), "-o", str(oObjPath)])
+                if bDirectFlatBin:
+                    aCmd = ["nasm", "-f", "bin", "-MD", str(oDepPath)]
+                    for oIncludeDir in tIncludeDirs:
+                        if oIncludeDir.is_dir():
+                            aCmd.extend(["-I", str(oIncludeDir).rstrip("/") + "/"])
+                    aCmd.extend([str(oSrcPath), "-o", str(oOutBinary)])
+                else:
+                    aCmd = [
+                        "nasm",
+                        "-f",
+                        dToolchain["nasm_fmt"],
+                        *dToolchain["nasm_flags"],
+                        "-MD",
+                        str(oDepPath),
+                    ]
+                    for oIncludeDir in tIncludeDirs:
+                        if oIncludeDir.is_dir():
+                            sIncDir = str(oIncludeDir).rstrip("/") + "/"
+                            aCmd.extend(["-I", sIncDir])
+                    aCmd.extend([str(oSrcPath), "-o", str(oObjPath)])
             else:
                 oLog.fError("unsupported source extension: %s", oSrcPath)
                 return 1
@@ -902,12 +1049,16 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
                         "deps_hash": sDepsHash,
                     }
 
-        _vCleanupStaleObjects(oTargetObjDir, setActiveObjPaths)
+        if not bDirectFlatBin:
+            _vCleanupStaleObjects(oTargetObjDir, setActiveObjPaths)
 
         for sOldKey in aPrefixOldKeys:
             dAllHashes.pop(sOldKey, None)
         dAllHashes.update(dTargetNewHashes)
         _vSaveHashes(oHashesFile, dAllHashes)
+
+        if bDirectFlatBin:
+            continue
 
         bNeedLink = (
             bAnyRecompiled
@@ -915,11 +1066,6 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
             or set(aPrefixOldKeys) != set(dTargetNewHashes.keys())
         )
         if bNeedLink:
-            sLinker = dToolchain["gcc"]
-            if shutil.which(sLinker) is None:
-                oLog.fError("%s not found in PATH for linking", sLinker)
-                return 1
-
             oRspPath = None
             if len(aObjFiles) > 50:
                 oRspPath = oTargetObjDir / "link.rsp"
@@ -932,14 +1078,56 @@ def fBuild(oToml, oObjDir, oHashesFile, oLog, sMode="build", bHostOnly=False, oV
             else:
                 aLinkInputs = aObjFiles
 
-            aLinkCmd = [
-                sLinker,
-                *dToolchain["link_flags"],
-                *aLinkInputs,
-                *oToml.tLdFlags,
-                "-o",
-                str(oOutBinary),
-            ]
+            aEffectiveLdFlags = list(oToml.tLdFlags)
+            if sLinkerScript and "-T" not in aEffectiveLdFlags:
+                aEffectiveLdFlags = ["-T", sLinkerScript, *aEffectiveLdFlags]
+
+            bHasWlFlag = any(sFlag.startswith("-Wl,") for sFlag in aEffectiveLdFlags)
+            bUseLdDirect = (
+                not dToolchain.get("is_uefi", False)
+                and not bHasWlFlag
+                and (
+                    "-nostdlib" in aEffectiveLdFlags
+                    or (oToml.bHasOs and oToml.bOsFreestanding)
+                    or sOutName.lower().endswith(".bin")
+                )
+            )
+
+            if bUseLdDirect:
+                if shutil.which("ld") is None:
+                    oLog.fError("ld not found in PATH for linking")
+                    return 1
+                aExtraLd = []
+                if oToml.bHasOs and sTargetArch == "x86_64" and "-z" not in aEffectiveLdFlags:
+                    aExtraLd.extend(["-z", "max-page-size=0x1000"])
+                if oToml.bHasOs and sOutName.lower().endswith(".bin") and "--oformat" not in aEffectiveLdFlags:
+                    aExtraLd.extend(["--oformat", "binary"])
+                aLinkCmd = [
+                    "ld",
+                    "-m",
+                    dToolchain["ld_emul"],
+                    *aEffectiveLdFlags,
+                    *aExtraLd,
+                    *aLinkInputs,
+                    "-o",
+                    str(oOutBinary),
+                ]
+            else:
+                sLinker = dToolchain["gcc"]
+                if shutil.which(sLinker) is None:
+                    oLog.fError("%s not found in PATH for linking", sLinker)
+                    return 1
+                aBaseLinkFlags = list(dToolchain["link_flags"])
+                if dToolchain.get("is_uefi", False) and "-e" in aEffectiveLdFlags:
+                    aBaseLinkFlags = [sF for sF in aBaseLinkFlags if sF not in ("-e", "efi_main")]
+                aLinkCmd = [
+                    sLinker,
+                    *aBaseLinkFlags,
+                    *aLinkInputs,
+                    *aEffectiveLdFlags,
+                    "-o",
+                    str(oOutBinary),
+                ]
             oLog.fDebug("linking (%s, %s): %s", sMode, sTargetPrefix, " ".join(aLinkCmd))
             oLinkRes = subprocess.run(aLinkCmd)
             if oRspPath is not None and oRspPath.exists():

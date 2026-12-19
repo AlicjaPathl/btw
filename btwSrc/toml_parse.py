@@ -65,6 +65,7 @@ class BtwToml:
         self.sPyCompiler = "pyinstaller"
         self.sBuildType = "auto"
         self.tOutFormat = []
+        self.sLinkerScript = ""
 
         self.bHasCrypt = False
         self.tCryptFiles = []
@@ -81,11 +82,25 @@ class BtwToml:
         self.sOsKernel = ""
         self.sOsBootloaderDir = ""
         self.tOsExtraFiles = []
+        self.sOsLinkerScript = ""
+        self.bOsFreestanding = False
+        self.sOsCodeModel = ""
+        self.bOsDisableSimd = True
         self.tOsImageFormats = []
         self.sOsImageName = ""
+        self.sOsImageSize = "64M"
+        self.sOsImageFs = "fat32"
         self.sOsVmType = "qemu"
         self.sOsVmMemory = "512M"
         self.iOsVmCpu = 1
+        self.sOsVmCpuModel = ""
+        self.sOsVmMachine = ""
+        self.bOsVmUefi = False
+        self.sOsVmSerial = ""
+        self.sOsVmDisplay = ""
+        self.bOsVmGdb = False
+        self.bOsVmNoReboot = False
+        self.bOsVmDebugcon = False
         self.tOsVmFlags = []
 
         self.bHasService = False
@@ -161,6 +176,7 @@ class BtwToml:
             sPyCompiler = dBuild.get("compiler", "pyinstaller")
             sBuildTypeRaw = dBuild.get("type", "auto")
             vOutFormat = dBuild.get("outFormat", [])
+            sLinkerScript = dBuild.get("linkerScript", dBuild.get("linker", ""))
             bHasCrossKey = "crossCompile" in dBuild
             bCrossCompile = dBuild.get("crossCompile", bool(tArch or tOs))
 
@@ -210,6 +226,7 @@ class BtwToml:
                 or not all(isinstance(sItem, str) for sItem in tPyFlags)
                 or not isinstance(sPyCompiler, str)
                 or sPyCompiler.strip().lower() not in ("pyinstaller", "nuitka")
+                or not isinstance(sLinkerScript, str)
                 or not isinstance(bCrossCompile, bool)
             ):
                 return False
@@ -266,6 +283,10 @@ class BtwToml:
             sOsKernel = dOs.get("kernel", "")
             sOsBootloaderDir = dOs.get("bootloaderDir", "")
             tOsExtraFiles = dOs.get("extraFiles", [])
+            sOsLinkerScript = dOs.get("linkerScript", dOs.get("linker", ""))
+            bOsFreestanding = dOs.get("freestanding", bHasOs)
+            sOsCodeModelRaw = dOs.get("codeModel", "")
+            bOsDisableSimd = dOs.get("disableSimd", True)
             if (
                 not isinstance(sOsName, str)
                 or not isinstance(sOsArchRaw, str)
@@ -274,14 +295,22 @@ class BtwToml:
                 or not isinstance(sOsBootloaderDir, str)
                 or not isinstance(tOsExtraFiles, list)
                 or not all(isinstance(sItem, str) for sItem in tOsExtraFiles)
+                or not isinstance(sOsLinkerScript, str)
+                or not isinstance(bOsFreestanding, bool)
+                or not isinstance(sOsCodeModelRaw, str)
+                or not isinstance(bOsDisableSimd, bool)
             ):
+                return False
+
+            sOsCodeModel = sOsCodeModelRaw.strip().lower()
+            if bHasOs and sOsCodeModel and sOsCodeModel not in ("small", "kernel", "medium", "large"):
                 return False
 
             sOsArch = sNormalizeArch(sOsArchRaw) if sOsArchRaw.strip() else "x86_64"
             if bHasOs and sOsArch not in ("x86_64", "x86", "arm64"):
                 return False
             sOsBootloader = sOsBootloaderRaw.strip().lower()
-            if bHasOs and sOsBootloader not in ("limine", "grub", "raw", "none"):
+            if bHasOs and sOsBootloader not in ("limine", "grub", "uefi", "raw", "none"):
                 return False
 
             dOsImage = dOs.get("image", {})
@@ -304,12 +333,39 @@ class BtwToml:
             if bHasOs and not sOsImageName.strip():
                 sOsImageName = sOsName.strip() or str(dProject["name"])
 
+            vImgSize = dOsImage.get("size", "64M")
+            if isinstance(vImgSize, bool):
+                return False
+            if isinstance(vImgSize, int):
+                if vImgSize <= 0:
+                    return False
+                sOsImageSize = f"{vImgSize}M"
+            elif isinstance(vImgSize, str):
+                sOsImageSize = vImgSize.strip() or "64M"
+            else:
+                return False
+
+            sOsImageFsRaw = dOsImage.get("filesystem", "fat32")
+            if not isinstance(sOsImageFsRaw, str):
+                return False
+            sOsImageFs = sOsImageFsRaw.strip().lower()
+            if bHasOs and sOsImageFs not in ("fat32", "fat16", "raw"):
+                return False
+
             dOsVm = dOs.get("vm", {})
             if not isinstance(dOsVm, dict):
                 return False
             sOsVmTypeRaw = dOsVm.get("type", "qemu")
             vOsVmMemory = dOsVm.get("memory", "512M")
             iOsVmCpu = dOsVm.get("cpu", 1)
+            sOsVmCpuModel = dOsVm.get("cpuModel", "")
+            sOsVmMachine = dOsVm.get("machine", "")
+            bOsVmUefi = dOsVm.get("uefi", False)
+            sOsVmSerial = dOsVm.get("serial", "")
+            sOsVmDisplay = dOsVm.get("display", "")
+            bOsVmGdb = dOsVm.get("gdb", False)
+            bOsVmNoReboot = dOsVm.get("noReboot", False)
+            bOsVmDebugcon = dOsVm.get("debugcon", False)
             tOsVmFlags = dOsVm.get("flags", [])
 
             if not isinstance(sOsVmTypeRaw, str):
@@ -333,7 +389,18 @@ class BtwToml:
 
             if isinstance(iOsVmCpu, bool) or not isinstance(iOsVmCpu, int) or iOsVmCpu < 1:
                 return False
-            if not isinstance(tOsVmFlags, list) or not all(isinstance(sItem, str) for sItem in tOsVmFlags):
+            if (
+                not isinstance(sOsVmCpuModel, str)
+                or not isinstance(sOsVmMachine, str)
+                or not isinstance(bOsVmUefi, bool)
+                or not isinstance(sOsVmSerial, str)
+                or not isinstance(sOsVmDisplay, str)
+                or not isinstance(bOsVmGdb, bool)
+                or not isinstance(bOsVmNoReboot, bool)
+                or not isinstance(bOsVmDebugcon, bool)
+                or not isinstance(tOsVmFlags, list)
+                or not all(isinstance(sItem, str) for sItem in tOsVmFlags)
+            ):
                 return False
 
             bHasService = "service" in self.dConfig
@@ -409,6 +476,7 @@ class BtwToml:
             self.sPyCompiler = sPyCompiler.strip().lower()
             self.sBuildType = sBuildType
             self.tOutFormat = tOutFormat
+            self.sLinkerScript = sLinkerScript.strip()
 
             self.bHasCrypt = bHasCrypt
             self.tCryptFiles = tCryptFiles
@@ -425,11 +493,25 @@ class BtwToml:
             self.sOsKernel = sOsKernel.strip()
             self.sOsBootloaderDir = sOsBootloaderDir.strip()
             self.tOsExtraFiles = tOsExtraFiles
+            self.sOsLinkerScript = sOsLinkerScript.strip()
+            self.bOsFreestanding = bOsFreestanding
+            self.sOsCodeModel = sOsCodeModel
+            self.bOsDisableSimd = bOsDisableSimd
             self.tOsImageFormats = tOsImageFormats
             self.sOsImageName = sOsImageName.strip()
+            self.sOsImageSize = sOsImageSize
+            self.sOsImageFs = sOsImageFs
             self.sOsVmType = sOsVmType
             self.sOsVmMemory = sOsVmMemory
             self.iOsVmCpu = iOsVmCpu
+            self.sOsVmCpuModel = sOsVmCpuModel.strip()
+            self.sOsVmMachine = sOsVmMachine.strip()
+            self.bOsVmUefi = bOsVmUefi
+            self.sOsVmSerial = sOsVmSerial.strip()
+            self.sOsVmDisplay = sOsVmDisplay.strip().lower()
+            self.bOsVmGdb = bOsVmGdb
+            self.bOsVmNoReboot = bOsVmNoReboot
+            self.bOsVmDebugcon = bOsVmDebugcon
             self.tOsVmFlags = tOsVmFlags
 
             self.bHasService = bHasService

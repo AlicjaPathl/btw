@@ -251,7 +251,7 @@ def iRunGtkGui(oController, sStartDir, sAppTitle="btwLinuxGui"):
                 )
 
             self.dFormEntries["name"].set_text(dInfo["name"] if dInfo["valid"] else "name")
-            self.dFormEntries["version"].set_text(dInfo["version"] if dInfo["valid"] else "0.0.2")
+            self.dFormEntries["version"].set_text(dInfo["version"] if dInfo["valid"] else "0.0.4")
             self.dFormEntries["langs"].set_text(", ".join(dInfo["langs"]))
             self.dFormEntries["run"].set_text(dInfo["run"])
             self.dFormEntries["file"].set_text(dInfo["file"])
@@ -279,7 +279,7 @@ def iRunGtkGui(oController, sStartDir, sAppTitle="btwLinuxGui"):
 
             dFields = {
                 "name": self.dFormEntries["name"].get_text().strip() or "name",
-                "version": self.dFormEntries["version"].get_text().strip() or "0.0.2",
+                "version": self.dFormEntries["version"].get_text().strip() or "0.0.4",
                 "langs": aSplitCsv(self.dFormEntries["langs"].get_text()),
                 "debug": self.oDebugCheck.get_active(),
                 "run": self.dFormEntries["run"].get_text().strip(),

@@ -24,14 +24,15 @@ class BtwArgs:
                 "cashe",
                 "clean",
                 "service",
+                "os",
             ],
             help="BTW command",
         )
         self.oParser.add_argument(
-            "service_args",
+            "sub_args",
             nargs="*",
             metavar="ARG",
-            help="Service subcommand and name: btw service <start|stop|restart|status|logs|remove> [name]",
+            help="Subcommand arguments (e.g. 'btw service start app' or 'btw os init [grub|grub64|x86_64|uefi|limine|raw]')",
         )
         self.oParser.add_argument(
             "--install-pip",
@@ -64,15 +65,15 @@ class BtwArgs:
             and self.oArgs.add_systemd is None
         ):
             self.oParser.error(
-                "provide a command (init, build, release, run, encrypt, decrypt, cache, clean, service), --install-pip, --install-build, or --add-systemd"
+                "provide a command (init, build, release, run, encrypt, decrypt, cache, clean, service, os), --install-pip, --install-build, or --add-systemd"
             )
 
         if self.oArgs.command == "service":
-            if not self.oArgs.service_args:
+            if not self.oArgs.sub_args:
                 self.oParser.error(
                     "service requires an action: start, stop, restart, status, logs, remove"
                 )
-            if self.oArgs.service_args[0] not in (
+            if self.oArgs.sub_args[0] not in (
                 "start",
                 "stop",
                 "restart",
@@ -81,15 +82,28 @@ class BtwArgs:
                 "remove",
             ):
                 self.oParser.error(
-                    f"invalid service action: {self.oArgs.service_args[0]} (choose from start, stop, restart, status, logs, remove)"
+                    f"invalid service action: {self.oArgs.sub_args[0]} (choose from start, stop, restart, status, logs, remove)"
                 )
-            if len(self.oArgs.service_args) > 2:
+            if len(self.oArgs.sub_args) > 2:
                 self.oParser.error(
-                    f"unrecognized arguments: {' '.join(self.oArgs.service_args[2:])}"
+                    f"unrecognized arguments: {' '.join(self.oArgs.sub_args[2:])}"
                 )
-        elif self.oArgs.service_args:
+        elif self.oArgs.command == "os":
+            if not self.oArgs.sub_args:
+                self.oParser.error(
+                    "os requires an action: init, doctor, image, gdb"
+                )
+            if self.oArgs.sub_args[0] not in ("init", "doctor", "image", "gdb"):
+                self.oParser.error(
+                    f"invalid os action: {self.oArgs.sub_args[0]} (choose from init, doctor, image, gdb)"
+                )
+            if len(self.oArgs.sub_args) > 2:
+                self.oParser.error(
+                    f"unrecognized arguments: {' '.join(self.oArgs.sub_args[2:])}"
+                )
+        elif self.oArgs.sub_args:
             self.oParser.error(
-                f"unrecognized arguments: {' '.join(self.oArgs.service_args)}"
+                f"unrecognized arguments: {' '.join(self.oArgs.sub_args)}"
             )
 
     def sGetCommand(self):
@@ -107,4 +121,7 @@ class BtwArgs:
         return self.oArgs.add_systemd
 
     def tGetServiceArgs(self):
-        return self.oArgs.service_args or []
+        return self.oArgs.sub_args or []
+
+    def tGetOsArgs(self):
+        return self.oArgs.sub_args or []

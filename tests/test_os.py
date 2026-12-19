@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -254,6 +255,368 @@ cpu = 1
             oQemuLog.read_text(encoding="utf-8"),
             "-m 128M -smp 1 -drive format=raw,file=build/RawOS.img",
         )
+
+    def test_toml_parses_extended_os_and_freestanding_fields(self):
+        with tempfile.TemporaryDirectory() as sTmp:
+            oTmp = Path(sTmp)
+            oTomlPath = oTmp / "btw.toml"
+            oTomlPath.write_text(
+                '\n'.join([
+                    '[projekt]',
+                    'name = "AdvOS"',
+                    'lang = ["c", "asm"]',
+                    'version = "0.0.4"',
+                    '[build]',
+                    'files = ["src/*.c", "src/*.asm"]',
+                    'out = "kernel.elf"',
+                    'linkerScript = "src/linker.ld"',
+                    '[os]',
+                    'name = "AdvOS"',
+                    'arch = "x86"',
+                    'bootloader = "uefi"',
+                    'freestanding = true',
+                    '[os.image]',
+                    'format = ["img"]',
+                    'name = "AdvOS"',
+                    'size = "32M"',
+                    'filesystem = "fat32"',
+                    '[os.vm]',
+                    'type = "qemu"',
+                    'memory = "256M"',
+                    'cpu = 2',
+                    'uefi = true',
+                    'serial = "stdio"',
+                    'display = "none"',
+                    'gdb = true',
+                    'noReboot = true',
+                    '[runtime]',
+                    'run = "os"',
+                ]) + '\n',
+                encoding="utf-8",
+            )
+            oToml = BtwToml(str(oTomlPath))
+            self.assertTrue(oToml.bLoad())
+            self.assertTrue(oToml.bHasOs)
+            self.assertEqual(oToml.sLinkerScript, "src/linker.ld")
+            self.assertEqual(oToml.sOsBootloader, "uefi")
+            self.assertTrue(oToml.bOsFreestanding)
+            self.assertEqual(oToml.sOsImageSize, "32M")
+            self.assertEqual(oToml.sOsImageFs, "fat32")
+            self.assertTrue(oToml.bOsVmUefi)
+            self.assertEqual(oToml.sOsVmSerial, "stdio")
+            self.assertEqual(oToml.sOsVmDisplay, "none")
+            self.assertTrue(oToml.bOsVmGdb)
+            self.assertTrue(oToml.bOsVmNoReboot)
+
+    def test_toml_rejects_invalid_extended_os_values(self):
+        with tempfile.TemporaryDirectory() as sTmp:
+            oTmp = Path(sTmp)
+            for sBadLine in [
+                'filesystem = "ntfs"',
+                'size = -10',
+                'size = true',
+                'uefi = "yes"',
+                'noReboot = "no"',
+                'gdb = 1',
+            ]:
+                oTomlPath = oTmp / "btw.toml"
+                sSection = "[os.image]" if ("filesystem" in sBadLine or "size" in sBadLine) else "[os.vm]"
+                oTomlPath.write_text(
+                    f'[projekt]\nname = "Bad"\nlang = ["c"]\nversion = "0.0.4"\n\n[os]\nname = "Bad"\n{sSection}\n{sBadLine}\n',
+                    encoding="utf-8",
+                )
+                oToml = BtwToml(str(oTomlPath))
+                self.assertFalse(oToml.bLoad(), f"Expected failure for {sBadLine}")
+
+    def test_os_doctor_cli(self):
+        oRes = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "btw.py"), "os", "doctor"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(oRes.returncode, 0, oRes.stdout + oRes.stderr)
+
+    def test_os_init_raw_and_build_bootsector(self):
+        if not shutil.which("nasm"):
+            self.skipTest("nasm not installed")
+        oBtwPy = Path(__file__).resolve().parents[1] / "btw.py"
+        with tempfile.TemporaryDirectory() as sTmp:
+            oTmp = Path(sTmp)
+            oInit = subprocess.run(
+                [sys.executable, str(oBtwPy), "os", "init", "raw"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oInit.returncode, 0, oInit.stdout + oInit.stderr)
+            oBuild = subprocess.run(
+                [sys.executable, str(oBtwPy), "build"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oBuild.returncode, 0, oBuild.stdout + oBuild.stderr)
+            aImgs = list((oTmp / "build").glob("*.img"))
+            self.assertTrue(aImgs, f"No .img generated in {list((oTmp / 'build').iterdir())}")
+            bData = aImgs[0].read_bytes()
+            self.assertGreaterEqual(len(bData), 512)
+            self.assertEqual(bData[510:512], b"\x55\xaa")
+
+    def test_os_init_grub_build_and_real_qemu_boot(self):
+        for sTool in ("gcc", "nasm", "ld", "grub-mkrescue", "xorriso", "qemu-system-i386"):
+            if not shutil.which(sTool):
+                self.skipTest(f"{sTool} not installed")
+        oBtwPy = Path(__file__).resolve().parents[1] / "btw.py"
+        with tempfile.TemporaryDirectory() as sTmp:
+            oTmp = Path(sTmp)
+            oInit = subprocess.run(
+                [sys.executable, str(oBtwPy), "os", "init", "grub"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oInit.returncode, 0, oInit.stdout + oInit.stderr)
+            # Patch kmain in src/kernel.c to also emit marker over COM1 and exit QEMU via isa-debug-exit (0xF4)
+            oKernelC = next((oTmp / "src").glob("*.c"))
+            sSrc = oKernelC.read_text(encoding="utf-8")
+            sMarkerHook = (
+                '\nstatic inline void _test_outb(unsigned short p, unsigned char v) { '
+                '__asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(p)); }\n'
+                'static void _test_serial(const char *s) { while (*s) _test_outb(0x3F8, (unsigned char)*s++); }\n'
+            )
+            sTargetLine = 'kprint("Zbudowano za pomoca BTW 0.0.4\\n");'
+            self.assertIn(sTargetLine, sSrc)
+            sPatched = sMarkerHook + sSrc.replace(
+                sTargetLine,
+                sTargetLine + '\n    _test_serial("BTW_TEST_OK\\n");\n    _test_outb(0xF4, 0x00);',
+            )
+            oKernelC.write_text(sPatched, encoding="utf-8")
+
+            oBuild = subprocess.run(
+                [sys.executable, str(oBtwPy), "build"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oBuild.returncode, 0, oBuild.stdout + oBuild.stderr)
+            aIsos = list((oTmp / "build").glob("*.iso"))
+            self.assertTrue(aIsos, f"No .iso generated in {list((oTmp / 'build').iterdir())}")
+
+            oQemu = subprocess.run(
+                [
+                    "qemu-system-i386",
+                    "-cdrom", str(aIsos[0]),
+                    "-display", "none",
+                    "-serial", "stdio",
+                    "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+                    "-no-reboot",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertIn("BTW_TEST_OK", oQemu.stdout)
+
+    def test_toml_parses_x86_64_codemodel_simd_and_qemu_fields(self):
+        from btwSrc.build_cmd import sResolveOutputName
+        from btwSrc.os_cmd import _aBuildQemuCmd
+
+        self.oTomlPath.write_text("""[projekt]
+name = "X64Kernel"
+lang = ["c", "asm"]
+version = "0.0.4"
+
+[build]
+files = ["src/*.c"]
+out = "BOOTX64.EFI"
+
+[os]
+name = "X64Kernel"
+arch = "x86_64"
+bootloader = "uefi"
+freestanding = true
+codeModel = "kernel"
+disableSimd = false
+
+[os.vm]
+type = "qemu"
+memory = "1G"
+cpu = 4
+cpuModel = "max"
+machine = "q35"
+uefi = true
+serial = "stdio"
+debugcon = true
+noReboot = true
+""", encoding="utf-8")
+
+        oToml = BtwToml(str(self.oTomlPath))
+        self.assertTrue(oToml.bLoad())
+        self.assertEqual(oToml.sOsCodeModel, "kernel")
+        self.assertFalse(oToml.bOsDisableSimd)
+        self.assertEqual(oToml.sOsVmCpuModel, "max")
+        self.assertEqual(oToml.sOsVmMachine, "q35")
+        self.assertTrue(oToml.bOsVmDebugcon)
+        self.assertEqual(sResolveOutputName("BOOTX64.EFI", "windows", "x86_64", ["x86_64"], sFormat="efi"), "BOOTX64.EFI")
+        self.assertEqual(sResolveOutputName("MyOS", "linux", "x86_64", ["x86_64"], sFormat="efi"), "MyOS.efi")
+
+        aQemuCmd = _aBuildQemuCmd(oToml, Path("build/X64Kernel.img"), "img")
+        self.assertIn("-cpu", aQemuCmd)
+        self.assertIn("max", aQemuCmd)
+        self.assertIn("-machine", aQemuCmd)
+        self.assertIn("q35", aQemuCmd)
+        self.assertIn("-debugcon", aQemuCmd)
+        self.assertIn("file:build/debugcon.log", aQemuCmd)
+
+        oToml.sOsVmSerial = ""
+        aQemuCmd2 = _aBuildQemuCmd(oToml, Path("build/X64Kernel.img"), "img")
+        iDbgIdx = aQemuCmd2.index("-debugcon")
+        self.assertEqual(aQemuCmd2[iDbgIdx + 1], "stdio")
+
+    def test_toml_rejects_invalid_x86_64_os_values(self):
+        for sBadLine in (
+            'codeModel = "huge"',
+            'disableSimd = "yes"',
+            'cpuModel = 123',
+            'machine = false',
+            'debugcon = 1',
+        ):
+            sSec = "[os]" if ("codeModel" in sBadLine or "disableSimd" in sBadLine) else "[os.vm]"
+            self.oTomlPath.write_text(
+                f'[projekt]\nname = "bad"\nlang = ["c"]\nversion = "0.0.4"\n\n[os]\nname = "bad"\n{sSec}\n{sBadLine}\n',
+                encoding="utf-8",
+            )
+            oToml = BtwToml(str(self.oTomlPath))
+            self.assertFalse(oToml.bLoad(), f"Expected failure for {sBadLine}")
+
+    def test_os_init_grub64_build_and_real_qemu_x86_64_long_mode(self):
+        for sTool in ("gcc", "nasm", "ld", "grub-mkrescue", "xorriso", "qemu-system-x86_64"):
+            if not shutil.which(sTool):
+                self.skipTest(f"{sTool} not installed")
+        oBtwPy = Path(__file__).resolve().parents[1] / "btw.py"
+        with tempfile.TemporaryDirectory() as sTmp:
+            oTmp = Path(sTmp)
+            oInit = subprocess.run(
+                [sys.executable, str(oBtwPy), "os", "init", "grub64"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oInit.returncode, 0, oInit.stdout + oInit.stderr)
+
+            oKernelC = oTmp / "src" / "kernel64.c"
+            sSrc = oKernelC.read_text(encoding="utf-8")
+            sTargetLine = 'kprint("\\n");'
+            self.assertIn(sTargetLine, sSrc)
+            sPatched = sSrc.replace(
+                sTargetLine,
+                sTargetLine + '\n    kprint("BTW_X86_64_OK\\n");\n    outb(0xF4, 0x00);',
+                1,
+            )
+            oKernelC.write_text(sPatched, encoding="utf-8")
+
+            oBuild = subprocess.run(
+                [sys.executable, str(oBtwPy), "build"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oBuild.returncode, 0, oBuild.stdout + oBuild.stderr)
+            aIsos = list((oTmp / "build").glob("*.iso"))
+            self.assertTrue(aIsos, f"No .iso generated in {list((oTmp / 'build').iterdir())}")
+
+            oQemu = subprocess.run(
+                [
+                    "qemu-system-x86_64",
+                    "-cdrom", str(aIsos[0]),
+                    "-display", "none",
+                    "-serial", "stdio",
+                    "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+                    "-no-reboot",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertIn("BTW_X86_64_OK", oQemu.stdout)
+
+    def test_os_init_uefi_build_iso_and_real_qemu_ovmf_boot(self):
+        from btwSrc.os_cmd import _oFindOvmf, _sFindTool
+        if not shutil.which("x86_64-w64-mingw32-gcc"):
+            self.skipTest("x86_64-w64-mingw32-gcc not installed")
+        if not (_sFindTool("mkfs.fat") and _sFindTool("mcopy") and shutil.which("qemu-system-x86_64")):
+            self.skipTest("FAT/QEMU tools not installed")
+        oOvmf = _oFindOvmf()
+        if oOvmf is None:
+            self.skipTest("OVMF firmware not installed")
+
+        oBtwPy = Path(__file__).resolve().parents[1] / "btw.py"
+        with tempfile.TemporaryDirectory() as sTmp:
+            oTmp = Path(sTmp)
+            oInit = subprocess.run(
+                [sys.executable, str(oBtwPy), "os", "init", "uefi"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oInit.returncode, 0, oInit.stdout + oInit.stderr)
+
+            # Also enable ISO creation to verify El Torito UEFI ISO generation
+            oTomlPath = oTmp / ".btw" / "btw.toml"
+            oTomlPath.write_text(
+                oTomlPath.read_text(encoding="utf-8").replace('format = ["img"]', 'format = ["img", "iso"]'),
+                encoding="utf-8",
+            )
+
+            oEfiC = oTmp / "src" / "efi_main.c"
+            sSrc = oEfiC.read_text(encoding="utf-8")
+            sTarget = 'serial_print("Hello World from x86_64 UEFI OS (BTW 0.0.4)!\\n");'
+            self.assertIn(sTarget, sSrc)
+            oEfiC.write_text(
+                sSrc.replace(sTarget, sTarget + '\n    serial_print("BTW_UEFI_TEST_OK\\n");\n    outb(0xF4, 0x00);'),
+                encoding="utf-8",
+            )
+
+            oBuild = subprocess.run(
+                [sys.executable, str(oBtwPy), "build"],
+                cwd=oTmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(oBuild.returncode, 0, oBuild.stdout + oBuild.stderr)
+            aImgs = list((oTmp / "build").glob("*.img"))
+            aIsos = list((oTmp / "build").glob("*.iso"))
+            self.assertTrue(aImgs, "No UEFI .img generated")
+            self.assertTrue(aIsos, "No UEFI .iso generated")
+
+            oQemu = subprocess.run(
+                [
+                    "qemu-system-x86_64",
+                    "-bios", str(oOvmf),
+                    "-drive", f"format=raw,file={aImgs[0]}",
+                    "-display", "none",
+                    "-serial", "stdio",
+                    "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+                    "-no-reboot",
+                    "-net", "none",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertIn("BTW_UEFI_TEST_OK", oQemu.stdout)
 
 
 if __name__ == "__main__":

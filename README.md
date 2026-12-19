@@ -1,8 +1,12 @@
-# BTW (`0.0.2`)
+# BTW (`0.0.4`)
 
-Lekki system budowania i narzędzie CLI do projektów w **C**, **ASM (NASM)** oraz **Pythonie**.
+Lekki system budowania i narzędzie CLI do projektów w **C**, **ASM (NASM)**, **Pythonie** oraz tworzenia **własnych systemów operacyjnych (OS Dev)**.
 
-Pełny poradnik krok po kroku po polsku znajdziesz w [tutorial.md](tutorial.md).
+Pełne poradniki po polsku:
+- [tutorial.md](tutorial.md) — ogólny poradnik BTW
+- [howToOsBtw.md](howToOsBtw.md) — jak stworzyć własny OS od zera (Hello World OS + klawiatura PS/2 przez przerwania IDT/PIC/IRQ1)
+- [cTutorial.md](cTutorial.md) — kurs języka C dla BTW i programowania niskopoziomowego
+- [asmTutorial.md](asmTutorial.md) — kurs asemblera NASM dla BTW i OS
 
 ## Możliwości
 
@@ -19,7 +23,11 @@ Pełny poradnik krok po kroku po polsku znajdziesz w [tutorial.md](tutorial.md).
 - **Zarządzanie pakietami i instalacja**:
   - `btw --install-pip <pakiet...>` instaluje pakiety bezpośrednio do `.btw/venv`.
   - `btw --install-build` buduje i instaluje plik wynikowy z `build/` do `/usr/bin` (Linux) lub katalogu użytkownika w `PATH` (Windows).
-- **Projekty systemów operacyjnych (`[os]`, `[os.image]`, `[os.vm]`)**: tworzenie obrazów `.iso` / `.img` (Limine, GRUB, raw) i uruchamianie w maszynie wirtualnej QEMU (`btw build`, `btw release`, `btw run`).
+  - **BTW Service Manager (`systemd` na Linuxie)**: `btw --add-systemd <program>` generuje i instaluje usługę `.service` (z obsługą `.btw/venv`, ścieżek bezwzględnych i sekcji `[service]`), a `btw service <start|stop|restart|status|logs|remove> [nazwa]` zarządza usługą.
+- **Projekty systemów operacyjnych (`[os]`, `[os.image]`, `[os.vm]`, `btw os`)**:
+  - `btw os doctor` — diagnostyka narzędzi (`gcc`, `x86_64-w64-mingw32-gcc`, `nasm`, `ld`, `grub-mkrescue`, `/usr/lib/grub/x86_64-efi`, `xorriso`, `mtools`, `mkfs.fat`, `qemu`, `OVMF`, `gdb`).
+  - `btw os init <grub|grub64|x86_64|uefi|limine|raw>` — generowanie kompletnych projektów startowych OS (32-bit GRUB Multiboot, **64-bit `x86_64` Long Mode z pagingiem PML4/GDT64**, **natywne `x86_64` UEFI `BOOTX64.EFI` + OVMF**, 64-bit Limine `kernel`, 16-bit raw boot sector).
+  - `btw os image` oraz `btw os gdb` — budowanie obrazów `.iso` / `.img` (`fat32` / `fat16` / `raw`, El Torito UEFI ISO, `size`, OVMF) i debugowanie w QEMU + GDB (`-s -S`, `-cpu`, `-machine`, `-debugcon`), z automatycznymi flagami `freestanding` (`-mno-red-zone`, `disableSimd`, `codeModel`) oraz wykrywaniem `linker.ld` / `linkerScript`.
 - **Szyfrowanie plików (`btw encrypt`, `btw decrypt`)**:
   - Uwierzytelnione szyfrowanie **AES-256-GCM** (derywacja klucza **Scrypt**) na podstawie sekcji `[crypt]` w `.btw/btw.toml`.
 - **Aplikacje okienkowe GUI (bez terminala)**:
@@ -27,11 +35,11 @@ Pełny poradnik krok po kroku po polsku znajdziesz w [tutorial.md](tutorial.md).
 
 ## Instalacja
 
-### Z GitHub Releases (`0.0.2`)
+### Z GitHub Releases (`0.0.4`)
 
 - **Debian / Ubuntu (`.deb`)**:
   ```bash
-  sudo apt install ./btw_0.0.2_amd64.deb
+  sudo apt install ./btw_0.0.4_amd64.deb
   ```
 - **Linux (sam plik binarny ELF)**:
   ```bash

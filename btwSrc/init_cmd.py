@@ -6,7 +6,7 @@ def _vCreateToml(sConfigFile, oLog):
     sToml = """[projekt]
 name = "name"
 lang = []
-version = "0.0.2"
+version = "0.0.4"
 debug = false
 
 [runtime]

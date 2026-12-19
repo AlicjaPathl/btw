@@ -1,15 +1,20 @@
-# Tutorial BTW (`0.0.2`)
+# Tutorial BTW (`0.0.4`)
 
-Ten poradnik pokazuje krok po kroku, jak używać narzędzia **BTW** do prowadzenia projektów w Pythonie, C oraz asemblerze (NASM), a także jak szyfrować wrażliwe pliki projektu.
+Ten poradnik pokazuje krok po kroku, jak używać narzędzia **BTW** do prowadzenia projektów w Pythonie, C oraz asemblerze (NASM), tworzenia własnych systemów operacyjnych, a także szyfrowania wrażliwych plików projektu.
+
+Dodatkowe kursy tematyczne po polsku:
+- [howToOsBtw.md](howToOsBtw.md) — pełny poradnik tworzenia OS od zera (Hello World + klawiatura PS/2 przez przerwania)
+- [cTutorial.md](cTutorial.md) — kurs języka C w BTW
+- [asmTutorial.md](asmTutorial.md) — kurs asemblera NASM w BTW
 
 ---
 
 ## 1. Instalacja
 
 ### Linux (Debian / Ubuntu) z paczki `.deb`
-Pobierz `btw_0.0.2_amd64.deb` z GitHub Releases i zainstaluj:
+Pobierz `btw_0.0.4_amd64.deb` z GitHub Releases i zainstaluj:
 ```bash
-sudo apt install ./btw_0.0.2_amd64.deb
+sudo apt install ./btw_0.0.4_amd64.deb
 btw --help
 ```
 
@@ -58,7 +63,7 @@ btw --install-pip requests rich
 [projekt]
 name = "moj-skrypt"
 lang = ["py"]
-version = "0.0.1v"
+version = "0.0.4"
 
 [runtime]
 run = "py"
@@ -82,7 +87,7 @@ Następnie ustaw sekcję `[build]` w `.btw/btw.toml`:
 [projekt]
 name = "moj-skrypt"
 lang = ["py"]
-version = "0.0.2"
+version = "0.0.4"
 debug = false
 
 [runtime]
@@ -120,7 +125,7 @@ Przykładowy plik `.btw/btw.toml`:
 [projekt]
 name = "moj-program"
 lang = ["c", "asm"]
-version = "0.0.2"
+version = "0.0.4"
 debug = false
 
 [runtime]
@@ -202,33 +207,49 @@ Dodaj sekcję `[os]` w `.btw/btw.toml`, aby automatycznie budować obrazy ISO/IM
 [projekt]
 name = "MaroOS"
 lang = ["c", "asm"]
-version = "0.0.2"
+version = "0.0.4"
 
 [build]
 workDir = "src/"
 files = ["*.c", "*.asm"]
 include = "include/"
 out = "kernel.elf"
-ldFlags = ["-T", "linker.ld", "-nostdlib"]
+linkerScript = "linker.ld"
 crossCompile = false
 
 [os]
 name = "MaroOS"
 arch = "x86_64"          # x86_64, x86, arm64
-bootloader = "limine"    # limine, grub, raw
+bootloader = "limine"    # limine, grub, uefi, raw
+freestanding = true
+codeModel = "kernel"     # opcjonalnie dla x86_64: small, kernel, medium, large
+disableSimd = true       # -mno-mmx -mno-sse -mno-sse2
 
 [os.image]
 format = ["iso", "img"]
 name = "MaroOS"
+size = "64M"
+filesystem = "fat32"     # fat32, fat16, raw
 
 [os.vm]
 type = "qemu"
 memory = "512M"
 cpu = 2
+cpuModel = "max"         # opcjonalnie (-cpu)
+machine = "q35"          # opcjonalnie (-machine)
+uefi = false
+serial = "stdio"
+debugcon = false         # port 0xE9 (-debugcon)
+display = "gtk"
+gdb = false
+noReboot = true
 ```
 
-- `btw build` / `btw release` kompiluje jądro, przygotowuje strukturę bootloadera w `.btw/osStage/` (automatycznie generując `limine.conf` / `grub.cfg`, jeśli brak własnego) i tworzy `build/MaroOS.iso` oraz `build/MaroOS.img`.
-- `btw run` buduje obraz i uruchamia go w `qemu-system-x86_64` (lub `i386` / `aarch64`) z ustawionym RAM (`-m`) i CPU (`-smp`).
+- `btw os doctor` sprawdza zainstalowane narzędzia OS Dev (`gcc`, `x86_64-w64-mingw32-gcc`, `nasm`, `ld`, `grub-mkrescue`, `xorriso`, `mtools`, `mkfs.fat`, `qemu`, `OVMF`, `gdb`).
+- `btw os init <grub|grub64|x86_64|uefi|limine|raw>` tworzy gotowy szkielet systemu operacyjnego w bieżącym folderze (w tym 64-bitowe `grub64`/`x86_64` Long Mode z pagingiem PML4 oraz natywne UEFI `BOOTX64.EFI`).
+- `btw build` / `btw release` / `btw os image` kompiluje jądro, przygotowuje strukturę bootloadera w `.btw/osStage/` i tworzy `build/MaroOS.iso` oraz `build/MaroOS.img`.
+- `btw run` buduje obraz i uruchamia go w `qemu-system-x86_64` (lub `i386` / `aarch64`), a `btw os gdb` uruchamia QEMU w trybie czekania na debuger GDB (`-s -S`).
+- Pełny kurs tworzenia systemu operacyjnego krok po kroku (bez wcześniejszej znajomości C i ASM) znajduje się w [howToOsBtw.md](howToOsBtw.md).
 
 ---
 
@@ -279,6 +300,39 @@ btw decrypt
 | `btw decrypt` | Deszyfruje pliki wskazane w `[crypt]` |
 | `btw --install-pip <pakiet...>` | Instaluje pakiety pip do `.btw/venv/` |
 | `btw --install-build` | Instaluje wynik z `build/` do systemu (`/usr/bin` / `PATH`) |
+| `btw --add-systemd [program]` | Tworzy, instaluje i włącza usługę `systemd` (Linux) |
+| `btw service <akcja> [nazwa]` | Zarządza usługą (`start`, `stop`, `restart`, `status`, `logs`, `remove`) |
+
+---
+
+## 9. Zarządzanie usługami `systemd` (BTW Service Manager — Linux)
+
+Aby zarejestrować skrypt Pythona (automatycznie użyje `.btw/venv/bin/python`) lub skompilowaną binarkę jako usługę `systemd`:
+```bash
+btw --add-systemd app.py
+```
+
+Możesz też skonfigurować sekcję `[service]` w `.btw/btw.toml`:
+```toml
+[service]
+name = "my-app"
+type = "systemd"
+command = "app.py"
+user = "app"
+restart = "always"
+enabled = true
+```
+a następnie uruchomić samo `btw --add-systemd`.
+
+Zarządzanie usługą:
+```bash
+btw service start my-app
+btw service stop my-app
+btw service restart my-app
+btw service status my-app
+btw service logs my-app
+btw service remove my-app
+```
 
 ---
 

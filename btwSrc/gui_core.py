@@ -167,7 +167,7 @@ class BtwGuiController:
 
         sName = _sTomlStr(dFields.get("name", "name"))
         sLangs = _sTomlList(dFields.get("langs", []))
-        sVersion = _sTomlStr(dFields.get("version", "0.0.2"))
+        sVersion = _sTomlStr(dFields.get("version", "0.0.4"))
         sDebug = "true" if dFields.get("debug", False) else "false"
 
         sRun = _sTomlStr(dFields.get("run", ""))
